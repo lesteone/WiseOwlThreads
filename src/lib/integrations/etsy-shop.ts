@@ -1,0 +1,198 @@
+import "server-only";
+import { createHash, randomBytes } from "crypto";
+import { config } from "../config";
+import { EtsyApiError } from "./etsy-market";
+
+/**
+ * Etsy Open API v3 — the seller's own shop. Public shop data needs only the app
+ * key; orders, drafts and inactive listings need an OAuth 2.0 (PKCE) token the
+ * shop owner grants. READ-ONLY: only *_r scopes are requested.
+ */
+const API = "https://api.etsy.com/v3";
+export const ETSY_SCOPES = ["shops_r", "listings_r", "transactions_r"];
+
+export interface EtsyMoney {
+  amount: number;
+  divisor: number;
+  currency_code: string;
+}
+export interface EtsyShop {
+  shop_id: number;
+  shop_name: string;
+  user_id: number;
+  url: string;
+  currency_code: string;
+  listing_active_count: number;
+  num_favorers: number;
+  transaction_sold_count: number;
+  review_average: number | null;
+  review_count: number | null;
+  icon_url_fullxfull: string | null;
+  is_vacation: boolean;
+}
+export interface EtsyImage {
+  listing_id: number;
+  url_170x135: string;
+  url_570xN: string;
+  rank?: number;
+}
+export interface EtsyShopListing {
+  listing_id: number;
+  title: string;
+  state: string;
+  url: string;
+  price: EtsyMoney;
+  quantity: number;
+  views: number;
+  num_favorers: number;
+  tags: string[];
+  updated_timestamp: number;
+  original_creation_timestamp?: number;
+  images?: EtsyImage[];
+}
+export interface EtsyTransaction {
+  listing_id: number | null;
+  title: string;
+  quantity: number;
+  price: EtsyMoney;
+}
+export interface EtsyReceipt {
+  receipt_id: number;
+  status: string;
+  is_shipped: boolean;
+  created_timestamp: number;
+  grandtotal: EtsyMoney;
+  transactions: EtsyTransaction[];
+}
+export interface EtsyTokens {
+  access_token: string;
+  refresh_token: string;
+  expires_at: number; // epoch ms
+}
+
+function headers(accessToken?: string): Record<string, string> {
+  const h: Record<string, string> = { "x-api-key": `${config.etsy.apiKey}:${config.etsy.secret}`, Accept: "application/json" };
+  if (accessToken) h.Authorization = `Bearer ${accessToken}`;
+  return h;
+}
+
+async function get<T>(path: string, accessToken?: string): Promise<T> {
+  const res = await fetch(`${API}${path}`, { headers: headers(accessToken), cache: "no-store" });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string };
+    const reason = body.error_description ?? body.error ?? "";
+    if (res.status === 401) throw new EtsyApiError(`Etsy rejected the request (401)${reason ? `: ${reason}` : ""}`, 401);
+    if (res.status === 403) throw new EtsyApiError(`Etsy denied access (403)${reason ? `: ${reason}` : ""}`, 403);
+    if (res.status === 429) throw new EtsyApiError("Etsy rate limit reached. Wait a minute and try again.", 429);
+    throw new EtsyApiError(`Etsy API error ${res.status}${reason ? `: ${reason}` : ""}`, res.status);
+  }
+  return (await res.json()) as T;
+}
+
+// ── Public (app key only) ────────────────────────────────────
+
+export const getShop = (shopId: number) => get<EtsyShop>(`/application/shops/${shopId}`);
+
+/** Active listings, up to 300. */
+export async function getActiveListings(shopId: number): Promise<EtsyShopListing[]> {
+  const out: EtsyShopListing[] = [];
+  for (let offset = 0; offset < 300; offset += 100) {
+    const r = await get<{ count: number; results: EtsyShopListing[] }>(`/application/shops/${shopId}/listings/active?limit=100&offset=${offset}`);
+    out.push(...r.results);
+    if (out.length >= r.count || r.results.length < 100) break;
+  }
+  return out;
+}
+
+/** Adds `images` to listings that lack them (batch endpoint, 100 ids per call). */
+export async function attachImages(listings: EtsyShopListing[]): Promise<EtsyShopListing[]> {
+  const missing = listings.filter((l) => !l.images?.length).map((l) => l.listing_id);
+  const images = new Map<number, EtsyImage[]>();
+  for (let i = 0; i < missing.length; i += 100) {
+    const ids = missing.slice(i, i + 100).join(",");
+    const r = await get<{ results: { listing_id: number; images?: EtsyImage[] }[] }>(`/application/listings/batch?listing_ids=${ids}&includes=Images`);
+    for (const l of r.results) if (l.images) images.set(l.listing_id, l.images);
+  }
+  return listings.map((l) => (l.images?.length ? l : { ...l, images: images.get(l.listing_id) ?? [] }));
+}
+
+// ── OAuth 2.0 with PKCE ──────────────────────────────────────
+
+export function createPkce() {
+  const verifier = randomBytes(48).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const state = randomBytes(24).toString("base64url");
+  return { verifier, challenge, state };
+}
+
+export function authorizeUrl(redirectUri: string, state: string, challenge: string) {
+  const q = new URLSearchParams({
+    response_type: "code",
+    redirect_uri: redirectUri,
+    scope: ETSY_SCOPES.join(" "),
+    client_id: config.etsy.apiKey,
+    state,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+  });
+  // Encode spaces as %20 (not "+") in the scope list, as in Etsy's examples.
+  return `https://www.etsy.com/oauth/connect?${q.toString().replace(/\+/g, "%20")}`;
+}
+
+async function tokenRequest(params: Record<string, string>): Promise<EtsyTokens> {
+  const res = await fetch(`${API}/public/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams({ client_id: config.etsy.apiKey, ...params }),
+    cache: "no-store",
+  });
+  const body = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string; error_description?: string };
+  if (!res.ok || !body.access_token || !body.refresh_token) {
+    throw new EtsyApiError(`Etsy sign-in failed${body.error_description ? `: ${body.error_description}` : body.error ? `: ${body.error}` : ` (${res.status})`}`, res.status || 400);
+  }
+  return { access_token: body.access_token, refresh_token: body.refresh_token, expires_at: Date.now() + (body.expires_in ?? 3600) * 1000 };
+}
+
+export const exchangeCode = (code: string, verifier: string, redirectUri: string) =>
+  tokenRequest({ grant_type: "authorization_code", redirect_uri: redirectUri, code, code_verifier: verifier });
+
+export const refreshTokens = (refreshToken: string) => tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken });
+
+/** Etsy access tokens are prefixed with the numeric user id: "12345678.abc…". */
+export const userIdFromToken = (accessToken: string) => Number(accessToken.split(".")[0]) || null;
+
+// ── Private (OAuth) ──────────────────────────────────────────
+
+export async function getShopForUser(userId: number, accessToken: string): Promise<EtsyShop> {
+  const r = await get<EtsyShop | { count: number; results: EtsyShop[] }>(`/application/users/${userId}/shops`, accessToken);
+  const shop = "results" in r ? r.results[0] : r;
+  if (!shop?.shop_id) throw new EtsyApiError("This Etsy account doesn't have a shop.", 404);
+  return shop;
+}
+
+/** All listings in the given states (active, inactive, draft, sold_out, expired), up to 300 each. */
+export async function getShopListings(shopId: number, accessToken: string, states: string[]): Promise<EtsyShopListing[]> {
+  const out: EtsyShopListing[] = [];
+  for (const state of states) {
+    for (let offset = 0; offset < 300; offset += 100) {
+      const r = await get<{ count: number; results: EtsyShopListing[] }>(`/application/shops/${shopId}/listings?state=${state}&limit=100&offset=${offset}&includes=Images`, accessToken);
+      out.push(...r.results);
+      if (offset + r.results.length >= r.count || r.results.length < 100) break;
+    }
+  }
+  return out;
+}
+
+/** Receipts (orders) created after `sinceSec`, newest first, up to `max`. */
+export async function getReceipts(shopId: number, accessToken: string, sinceSec: number, max = 1000): Promise<EtsyReceipt[]> {
+  const out: EtsyReceipt[] = [];
+  for (let offset = 0; offset < max; offset += 100) {
+    const r = await get<{ count: number; results: EtsyReceipt[] }>(
+      `/application/shops/${shopId}/receipts?limit=100&offset=${offset}&min_created=${sinceSec}&sort_on=created&sort_order=desc`,
+      accessToken,
+    );
+    out.push(...r.results);
+    if (offset + r.results.length >= r.count || r.results.length < 100) break;
+  }
+  return out;
+}

@@ -10,6 +10,12 @@ export interface Collection<T extends { id: string }> {
   remove(id: string): Promise<boolean>;
 }
 
+/** Per-user integration record. Secret material inside `config` must be encrypted (see lib/crypto). */
+export interface StoredCredential {
+  config: Record<string, unknown>;
+  status: "connected" | "disconnected" | "error";
+}
+
 export interface Repository {
   backend: "local" | "supabase";
   userId: string;
@@ -20,6 +26,11 @@ export interface Repository {
   workflows: Collection<LaunchWorkflow>;
   mockups: Collection<Mockup>;
   settings: { get(): Promise<AppSettings>; save(s: AppSettings): Promise<AppSettings> };
+  credentials: {
+    get(provider: "etsy"): Promise<StoredCredential | null>;
+    save(provider: "etsy", cred: StoredCredential): Promise<void>;
+    remove(provider: "etsy"): Promise<void>;
+  };
   /** Store binary artwork and return a URL the browser can load. */
   saveImage(key: string, data: Buffer, contentType: string): Promise<string>;
   deleteImage(url: string): Promise<void>;

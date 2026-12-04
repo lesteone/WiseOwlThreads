@@ -76,7 +76,7 @@ export function getIntegrationStatuses(): IntegrationStatus[] {
       configured: etsy,
       mode: etsy ? "live" : "not-connected",
       detail: etsy
-        ? "Market data is live in Trend Radar (listing counts, prices, tags). Draft listings need OAuth and aren't built yet."
+        ? "Market data is live in Trend Radar. Connect your shop on the Etsy Shop page (read-only sign-in) to see your listings, orders and sales."
         : "Not connected. Add your app keystring and shared secret to enable live market data in Trend Radar.",
       envVars: ["ETSY_API_KEY", "ETSY_SHARED_SECRET", "ETSY_SHOP_ID"],
     },

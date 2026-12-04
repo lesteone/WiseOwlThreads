@@ -93,6 +93,16 @@ Competition is derived from the median keyword's listing count: under 10k is low
 
 No OAuth is needed for this. Creating listing drafts in your shop will need OAuth and isn't built yet.
 
+## Connecting your Etsy shop (read-only)
+
+The **Etsy Shop** page shows your own shop: listings (active, draft, inactive, sold out and expired), views, favorites, orders, item sales over the last 90 days, top sellers and recent orders. MerchFlow requests read-only scopes (`shops_r listings_r transactions_r`) and never loads buyer names or addresses.
+
+1. Open the **Etsy Shop** page and copy the callback URL it shows. It is `https://<your production domain>/api/integrations/etsy/callback`. Use the stable production domain, not a per-deployment URL.
+2. On etsy.com/developers → **Your apps** → your app, add that URL as a callback URL.
+3. Click **Connect Etsy shop**, sign in to Etsy and approve.
+
+Tokens are encrypted with AES-256-GCM before they are stored, in the `integration_credentials` table (or the local store). The key is derived from `ETSY_SHARED_SECRET`, or from `MERCHFLOW_ENCRYPTION_KEY` if set. Access tokens refresh automatically. Refresh tokens last 90 days; after that, reconnect. Without signing in, setting `ETSY_SHOP_ID` shows public data only (active listings, views, favorites).
+
 ## Connecting Printify (draft products → Etsy)
 
 MerchFlow sends approved designs to **Printify**, and Printify's own Etsy integration handles the Etsy listing and fulfilment.

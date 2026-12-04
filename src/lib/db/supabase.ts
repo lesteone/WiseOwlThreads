@@ -4,7 +4,7 @@ import { config } from "../config";
 import { DEFAULT_SETTINGS, SAMPLE_TRENDS } from "../sample-data";
 import type { AppSettings } from "../types";
 import { uid } from "../utils";
-import type { Collection, Repository } from "./repository";
+import type { Collection, Repository, StoredCredential } from "./repository";
 
 /**
  * Supabase backend. Tables mirror the domain types with snake_case columns
@@ -88,6 +88,22 @@ export function createSupabaseRepository(sb: SupabaseClient, userId: string): Re
       async save(s) {
         check(await sb.from("user_settings").upsert({ user_id: userId, data: s, updated_at: new Date().toISOString() }));
         return s;
+      },
+    },
+    credentials: {
+      async get(provider) {
+        const row = check(await sb.from("integration_credentials").select("config, status").eq("user_id", userId).eq("provider", provider).maybeSingle());
+        return row ? { config: (row.config ?? {}) as Record<string, unknown>, status: row.status as StoredCredential["status"] } : null;
+      },
+      async save(provider, cred) {
+        check(
+          await sb
+            .from("integration_credentials")
+            .upsert({ user_id: userId, provider, config: cred.config, status: cred.status, last_checked_at: new Date().toISOString() }, { onConflict: "user_id,provider" }),
+        );
+      },
+      async remove(provider) {
+        check(await sb.from("integration_credentials").delete().eq("user_id", userId).eq("provider", provider));
       },
     },
     async saveImage(key, data, contentType) {
