@@ -18,6 +18,12 @@ const SettingsSchema = z.object({
   defaultTemplateId: z.string(),
   templates: z.array(z.object({ id: z.string(), name: z.string().min(1).max(80), category: z.string().max(80), tone: z.string().max(200), structure: z.string().max(1000), builtIn: z.boolean() })).min(1),
   printProvider: z.enum(["none", "printify", "printful", "gelato"]),
+  printify: z
+    .object({
+      shopId: z.number().int().positive().nullable(),
+      templates: z.partialRecord(z.enum(productIds), z.string().regex(/^[a-zA-Z0-9]{1,64}$/)),
+    })
+    .default({ shopId: null, templates: {} }),
 });
 
 export const PUT = handle(async (req: Request) => {

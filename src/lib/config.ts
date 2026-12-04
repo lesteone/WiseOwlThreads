@@ -28,6 +28,8 @@ export const config = {
 export const isOpenAIEnabled = () => !!config.openai.apiKey && !config.forceMockAI;
 /** Read-only market data needs only the app key; listing drafts will also need OAuth + shop id. */
 export const isEtsyMarketEnabled = () => !!config.etsy.apiKey && !!config.etsy.secret;
+/** Printify uses PRINT_PROVIDER=printify + PRINT_PROVIDER_API_KEY (a Printify personal access token). */
+export const isPrintifyEnabled = () => config.print.provider.toLowerCase() === "printify" && !!config.print.apiKey;
 export const isSupabaseEnabled = () => !!config.supabase.url && !!config.supabase.anonKey;
 
 export function getIntegrationStatuses(): IntegrationStatus[] {
@@ -36,6 +38,7 @@ export function getIntegrationStatuses(): IntegrationStatus[] {
   const shop = !!config.shopify.domain && !!config.shopify.token;
   const etsy = isEtsyMarketEnabled();
   const print = !!config.print.provider && !!config.print.apiKey;
+  const printify = isPrintifyEnabled();
   return [
     {
       id: "openai",
@@ -81,10 +84,12 @@ export function getIntegrationStatuses(): IntegrationStatus[] {
       id: "print",
       name: "Print provider",
       configured: print,
-      mode: "not-connected",
-      detail: print
-        ? `${config.print.provider} credentials detected. Mockup/product sync not implemented yet.`
-        : "Not connected. Mockups use built-in placeholders.",
+      mode: printify ? "live" : "not-connected",
+      detail: printify
+        ? "Printify is connected. Pick your shop and template products below; drafts are created from the Launch Center and only published when you confirm."
+        : print
+          ? `${config.print.provider} isn't supported yet — only PRINT_PROVIDER=printify is wired up.`
+          : "Not connected. Set PRINT_PROVIDER=printify and PRINT_PROVIDER_API_KEY to a Printify personal access token.",
       envVars: ["PRINT_PROVIDER", "PRINT_PROVIDER_API_KEY"],
     },
   ];

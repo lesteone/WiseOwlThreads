@@ -2,6 +2,7 @@ import { z } from "zod";
 import { handle } from "@/lib/api";
 import { getRepository } from "@/lib/db";
 import { UserFacingError } from "@/lib/services/designs";
+import { requiredBeforePublish } from "@/lib/services/printify";
 import { WORKFLOW_STEPS } from "@/lib/types";
 import { nowISO } from "@/lib/utils";
 
@@ -25,7 +26,7 @@ export const PATCH = handle(async (req: Request, { params }: Ctx) => {
 
   if (action === "approve") {
     if (step === "published") {
-      const incomplete = wf.steps.filter((s) => s.key !== "published" && s.status !== "complete");
+      const incomplete = requiredBeforePublish(wf).filter((s) => s.status !== "complete");
       if (incomplete.length) throw new UserFacingError("Complete and approve every earlier step before marking as published.");
       if (!confirm) throw new UserFacingError("Publishing requires explicit confirmation.");
     }
@@ -35,7 +36,14 @@ export const PATCH = handle(async (req: Request, { params }: Ctx) => {
   }
   const steps = wf.steps.map((s, i) =>
     i === idx
-      ? { ...s, status: action === "approve" ? ("complete" as const) : ("pending" as const), approvedAt: action === "approve" ? nowISO() : null, note: note ?? s.note ?? null }
+      ? {
+          ...s,
+          status: action === "approve" ? ("complete" as const) : ("pending" as const),
+          approvedAt: action === "approve" ? nowISO() : null,
+          note: note ?? s.note ?? null,
+          // Reopening forgets the link to the external draft; the Printify product itself is left untouched.
+          ref: action === "reset" ? null : (s.ref ?? null),
+        }
       : s,
   );
   return repo.workflows.update(wf.id, { steps, updatedAt: nowISO() });

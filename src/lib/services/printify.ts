@@ -1,0 +1,161 @@
+import "server-only";
+import { config, isPrintifyEnabled } from "../config";
+import type { Repository } from "../db";
+import {
+  createProduct,
+  getProduct,
+  publishProduct,
+  uploadImage,
+  type CreateProductInput,
+  type PrintifyPrintArea,
+  type PrintifyProduct,
+} from "../integrations/printify";
+import { PRODUCT_TYPES, type Design, type LaunchWorkflow, type Listing, type PrintifyRef, type PrintPlacement, type ProductType, type WorkflowStepKey } from "../types";
+import { nowISO, slugify } from "../utils";
+import { artworkAsPng } from "./artwork";
+import { UserFacingError } from "./designs";
+
+const PRINTIFY_STEP: WorkflowStepKey = "etsy_draft";
+
+/** Where the artwork goes inside the template's print area (Printify uses 0–1 coordinates). */
+function placementFor(placement: PrintPlacement, positions: string[]) {
+  const want = placement === "full-back" ? "back" : placement === "sleeve" ? (positions.find((p) => p.includes("sleeve")) ?? "front") : "front";
+  const position = positions.includes(want) ? want : positions.includes("front") ? "front" : positions[0];
+  if (placement === "left-chest" && position === "front") return { position, x: 0.72, y: 0.22, scale: 0.3, angle: 0 };
+  return { position, x: 0.5, y: 0.5, scale: 1, angle: 0 };
+}
+
+/** Branding placements (custom neck/inside labels) carry over from the template; all other template artwork is dropped. */
+const isLabelPosition = (position: string) => /neck|label|tag/i.test(position);
+
+/**
+ * Copies the template's print areas: label placements keep the template's
+ * images (your brand label), the target placement gets the new artwork, and
+ * the template's own design artwork (front/back/sleeves) is NOT copied.
+ */
+export function buildPrintAreas(template: PrintifyProduct, imageId: string, placement: PrintPlacement): CreateProductInput["print_areas"] {
+  const areas: PrintifyPrintArea[] = template.print_areas.length
+    ? template.print_areas
+    : [{ variant_ids: template.variants.map((v) => v.id), placeholders: [{ position: "front", images: [] }] }];
+  return areas.map((area) => {
+    const positions = area.placeholders.map((p) => p.position);
+    const target = placementFor(placement, positions.length ? positions : ["front"]);
+    const placeholders = area.placeholders
+      .filter((p) => p.position !== target.position && isLabelPosition(p.position))
+      .map((p) => ({ position: p.position, images: p.images.map(({ id, x, y, scale, angle }) => ({ id, x, y, scale, angle })) }))
+      .filter((p) => p.images.length);
+    placeholders.push({ position: target.position, images: [{ id: imageId, x: target.x, y: target.y, scale: target.scale, angle: target.angle }] });
+    return { variant_ids: area.variant_ids, placeholders };
+  });
+}
+
+/**
+ * Keeps the template's per-size price ladder (e.g. 2XL costs more) but shifts it
+ * so the cheapest enabled variant matches the listing's suggested price.
+ * Never prices a variant below Printify's production cost.
+ */
+export function buildVariants(template: PrintifyProduct, targetPrice: number | null): CreateProductInput["variants"] {
+  const enabled = template.variants.filter((v) => v.is_enabled);
+  const base = enabled.length ? Math.min(...enabled.map((v) => v.price)) : 0;
+  const delta = targetPrice && base ? Math.round(targetPrice * 100) - base : 0;
+  return template.variants.map((v) => ({
+    id: v.id,
+    is_enabled: v.is_enabled,
+    price: Math.max(v.price + delta, v.cost ? v.cost + 1 : 1),
+  }));
+}
+
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/** Plain-text listing copy → simple HTML paragraphs (Printify stores descriptions as HTML). */
+export const toHtml = (text: string) =>
+  text
+    .split(/\n{2,}/)
+    .map((para) => `<p>${escapeHtml(para.trim()).replace(/\n/g, "<br>")}</p>`)
+    .join("");
+
+async function load(repo: Repository, workflowId: string) {
+  const wf = await repo.workflows.get(workflowId);
+  if (!wf) throw new UserFacingError("Workflow not found", 404);
+  const design = await repo.designs.get(wf.designId);
+  if (!design) throw new UserFacingError("Design not found", 404);
+  const listings = await repo.listings.list();
+  const listing = (wf.listingId && listings.find((l) => l.id === wf.listingId)) || listings.find((l) => l.designId === design.id) || null;
+  return { wf, design, listing };
+}
+
+function requireReady(wf: LaunchWorkflow, listing: Listing | null) {
+  const done = (k: WorkflowStepKey) => wf.steps.find((s) => s.key === k)?.status === "complete";
+  if (!done("design_approved")) throw new UserFacingError("Approve the design before sending it to Printify.");
+  if (!listing) throw new UserFacingError("Generate listing copy for this design first.");
+  if (!done("listing_reviewed")) throw new UserFacingError("Review the listing copy before sending it to Printify.");
+}
+
+/** Uploads the artwork and creates an UNPUBLISHED Printify product from the chosen template. */
+export async function createPrintifyDraft(repo: Repository, workflowId: string, productType: ProductType, useListingPrice = false) {
+  if (!isPrintifyEnabled()) throw new UserFacingError("Printify isn't connected.");
+  const { wf, design, listing } = await load(repo, workflowId);
+  requireReady(wf, listing);
+  const step = wf.steps.find((s) => s.key === PRINTIFY_STEP);
+  if (step?.ref) throw new UserFacingError("A Printify draft already exists for this design. Reopen the step to create another.");
+
+  const settings = await repo.settings.get();
+  const shopId = settings.printify?.shopId;
+  const templateId = settings.printify?.templates?.[productType];
+  if (!shopId) throw new UserFacingError("Choose your Printify shop in Settings → Integrations.");
+  if (!templateId) throw new UserFacingError(`Pick a Printify template product for ${PRODUCT_TYPES.find((p) => p.id === productType)?.label ?? productType} in Settings → Integrations.`);
+
+  const template = await getProduct(shopId, templateId);
+  const png = await artworkAsPng(design as Design);
+  const upload = await uploadImage(`${slugify(design.name) || "design"}-${design.id}.png`, { contents: png });
+
+  // Default: keep the template's own prices. Only shift to the listing's suggestion when asked.
+  const price = useListingPrice ? (listing!.pricing.find((p) => p.productType === productType)?.price ?? null) : null;
+  const product = await createProduct(shopId, {
+    title: listing!.etsyTitle.slice(0, 140),
+    description: toHtml(listing!.description),
+    tags: listing!.etsyTags.slice(0, 13),
+    blueprint_id: template.blueprint_id,
+    print_provider_id: template.print_provider_id,
+    variants: buildVariants(template, price),
+    print_areas: buildPrintAreas(template, upload.id, design.brief.placement),
+  });
+
+  const ref: PrintifyRef = {
+    provider: "printify",
+    shopId,
+    productId: product.id,
+    productType,
+    previewUrl: product.images?.find((i) => i.is_default)?.src ?? product.images?.[0]?.src ?? null,
+    publishedAt: null,
+  };
+  const steps = wf.steps.map((s) => (s.key === PRINTIFY_STEP ? { ...s, status: "complete" as const, approvedAt: nowISO(), ref } : s));
+  return repo.workflows.update(wf.id, { steps, listingId: listing!.id, updatedAt: nowISO() });
+}
+
+/**
+ * Publishes the Printify draft to the connected Etsy shop. Called only from the
+ * Launch Center's confirmation dialog, with `confirm: true`, after every
+ * required step is approved.
+ */
+export async function publishPrintifyDraft(repo: Repository, workflowId: string, confirm: boolean) {
+  if (!confirm) throw new UserFacingError("Publishing requires explicit confirmation.");
+  if (!isPrintifyEnabled()) throw new UserFacingError("Printify isn't connected.");
+  const { wf } = await load(repo, workflowId);
+  const step = wf.steps.find((s) => s.key === PRINTIFY_STEP);
+  const ref = step?.ref;
+  if (!ref) throw new UserFacingError("Create the Printify draft first.");
+  const missing = requiredBeforePublish(wf).filter((s) => s.status !== "complete");
+  if (missing.length) throw new UserFacingError("Complete and approve every earlier step before publishing.");
+
+  await publishProduct(ref.shopId, ref.productId);
+  const now = nowISO();
+  const steps = wf.steps.map((s) =>
+    s.key === PRINTIFY_STEP ? { ...s, ref: { ...ref, publishedAt: now } } : s.key === "published" ? { ...s, status: "complete" as const, approvedAt: now, note: "Published to Etsy via Printify" } : s,
+  );
+  return repo.workflows.update(wf.id, { steps, updatedAt: now });
+}
+
+/** Steps that must be complete before "published". The Shopify draft is optional while Shopify isn't connected. */
+export function requiredBeforePublish(wf: LaunchWorkflow, shopifyConnected = !!config.shopify.domain && !!config.shopify.token) {
+  return wf.steps.filter((s) => s.key !== "published" && (shopifyConnected || s.key !== "shopify_draft"));
+}

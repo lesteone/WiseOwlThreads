@@ -9,6 +9,7 @@ import { Field, Input, Select, Textarea } from "@/components/ui/field";
 import { PageHeader } from "@/components/ui/page-header";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/client-api";
+import { PrintifySettings } from "./printify-settings";
 import { DESIGN_STYLES, PRODUCT_TYPES, type AppSettings, type IntegrationStatus } from "@/lib/types";
 import { uid } from "@/lib/utils";
 
@@ -69,13 +70,16 @@ export function SettingsForm({ initial, integrations, backend }: { initial: AppS
                   </Card>
                 ))}
               </div>
-              <Card className="p-5">
-                <Field label="Print provider (for future mockup & fulfilment sync)">
+              {integrations.find((i) => i.id === "print")?.mode !== "live" && <Card className="p-5">
+                <Field label="Print provider">
                   <Select value={s.printProvider} onChange={(e) => setS({ ...s, printProvider: e.target.value as AppSettings["printProvider"] })} className="max-w-xs">
                     <option value="none">None</option><option value="printify">Printify</option><option value="printful">Printful</option><option value="gelato">Gelato</option>
                   </Select>
                 </Field>
-              </Card>
+              </Card>}
+              {integrations.find((i) => i.id === "print")?.mode === "live" && (
+                <PrintifySettings value={s.printify ?? { shopId: null, templates: {} }} onChange={(printify) => setS({ ...s, printify })} />
+              )}
             </>
           )}
 

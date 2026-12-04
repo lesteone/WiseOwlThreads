@@ -93,6 +93,20 @@ Competition is derived from the median keyword's listing count: under 10k is low
 
 No OAuth is needed for this. Creating listing drafts in your shop will need OAuth and isn't built yet.
 
+## Connecting Printify (draft products → Etsy)
+
+MerchFlow sends approved designs to **Printify**, and Printify's own Etsy integration handles the Etsy listing and fulfilment.
+
+1. In Printify, go to **My Profile → Connections → API tokens**, generate a personal access token (scopes: shops, products, uploads, catalog) and copy it.
+2. Add to Vercel (or `.env.local`), then redeploy:
+   - `PRINT_PROVIDER=printify`
+   - `PRINT_PROVIDER_API_KEY=<the token>`
+3. **Settings → Integrations → Printify**: choose the Printify shop that is connected to Etsy, then pick a **template product** for each product type you sell. A template is an existing Printify product you already set up: MerchFlow copies its blank, print provider, enabled colours/sizes, prices and neck label. It does **not** copy the template's artwork.
+4. In the **Launch Center**, once the design is approved and the listing reviewed, click **Send to Printify** on the *Etsy draft (Printify)* step. This uploads a print-ready PNG (SVG artwork is rasterised) and creates an **unpublished** Printify product with the listing's title, description and tags. By default it keeps the template's prices; you can opt in to the listing's suggested price instead.
+5. Check the product and mockups in Printify. Then use **Review → Publish to Etsy via Printify** in the Launch Center. This step needs the confirmation checkbox and every earlier step approved. Whether the product goes live or lands as an Etsy draft follows your Printify store's publishing settings.
+
+The Shopify draft step is optional while Shopify isn't connected. Reopening the Printify step only unlinks the product; delete it in Printify if you don't want it.
+
 ## Deploying to Vercel
 
 1. Push the repo to GitHub and import it in Vercel.

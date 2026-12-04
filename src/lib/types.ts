@@ -187,7 +187,7 @@ export const WORKFLOW_STEPS = [
   { key: "listing_generated", label: "Listing copy generated" },
   { key: "listing_reviewed", label: "Listing reviewed" },
   { key: "shopify_draft", label: "Shopify draft created" },
-  { key: "etsy_draft", label: "Etsy draft created" },
+  { key: "etsy_draft", label: "Etsy draft (Printify)" },
   { key: "published", label: "Published" },
 ] as const;
 export type WorkflowStepKey = (typeof WORKFLOW_STEPS)[number]["key"];
@@ -197,6 +197,18 @@ export interface WorkflowStep {
   status: "pending" | "complete";
   approvedAt?: string | null;
   note?: string | null;
+  /** External object this step created, e.g. the Printify draft product. */
+  ref?: PrintifyRef | null;
+}
+
+export interface PrintifyRef {
+  provider: "printify";
+  shopId: number;
+  productId: string;
+  productType: ProductType;
+  previewUrl?: string | null;
+  /** Set once the user explicitly published the product to Etsy through Printify. */
+  publishedAt?: string | null;
 }
 
 export interface LaunchWorkflow {
@@ -226,6 +238,8 @@ export interface AppSettings {
   defaultTemplateId: string;
   templates: ListingTemplate[];
   printProvider: "none" | "printify" | "printful" | "gelato";
+  /** Printify shop (connected to Etsy) and, per product type, an existing Printify product to copy blueprint/variants/prices from. */
+  printify: { shopId: number | null; templates: Partial<Record<ProductType, string>> };
 }
 
 /** Read-only integration status reported by the server. Never contains secrets. */

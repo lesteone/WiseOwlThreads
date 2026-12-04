@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultTemplateId: "tpl_general",
   templates: BUILT_IN_TEMPLATES,
   printProvider: "none",
+  printify: { shopId: null, templates: {} },
 };
 
 const daysAgo = (d: number) => new Date(Date.now() - d * 86400000).toISOString();
