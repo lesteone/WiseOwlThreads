@@ -8,6 +8,12 @@ export interface SetupProblem {
   hint: string;
 }
 
+// Columns added after the first release; a missing one names the migration to run.
+const COLUMNS: Record<string, string> = { user_settings: "user_id", trend_ideas: "id, market" };
+const MIGRATION_HINTS: Record<string, string> = {
+  trend_ideas: "If the message mentions the column \"market\", run supabase/migrations/002_trend_market_data.sql in the Supabase SQL Editor.",
+};
+
 const TABLES = ["trend_ideas", "design_projects", "designs", "product_listings", "launch_workflows", "mockups", "user_settings"];
 
 /**
@@ -17,16 +23,19 @@ const TABLES = ["trend_ideas", "design_projects", "designs", "product_listings",
 export async function checkSupabaseSetup(sb: SupabaseClient, userId: string): Promise<SetupProblem[]> {
   const problems: SetupProblem[] = [];
   const results = await Promise.all(
-    TABLES.map(async (t) => ({ t, res: await sb.from(t).select(t === "user_settings" ? "user_id" : "id").limit(1) })),
+    TABLES.map(async (t) => ({ t, res: await sb.from(t).select(COLUMNS[t] ?? "id").limit(1) })),
   );
   for (const { t, res } of results) {
     if (!res.error) continue;
-    const missing = /does not exist|schema cache|PGRST205|42P01/i.test(`${res.error.message} ${res.error.code}`);
+    const columnMissing = /column .* does not exist|42703|PGRST204/i.test(`${res.error.message} ${res.error.code}`);
+    const missing = !columnMissing && /does not exist|schema cache|PGRST205|42P01/i.test(`${res.error.message} ${res.error.code}`);
     const denied = res.error.code === "42501" || /permission denied/i.test(res.error.message);
     problems.push({
       check: `Table public.${t}`,
       message: `${res.error.message}${res.error.code ? ` (${res.error.code})` : ""}`,
-      hint: missing
+      hint: columnMissing
+        ? MIGRATION_HINTS[t] ?? "A column is missing. Run the latest files in supabase/migrations/."
+        : missing
         ? "The table is missing. Run supabase/schema.sql in the Supabase SQL Editor (it is safe to run again)."
         : denied
           ? "Signed-in users have no privileges on this table. Run the \"Table privileges\" grant statements from supabase/schema.sql (or the whole file again) in the Supabase SQL Editor."

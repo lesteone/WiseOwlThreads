@@ -44,6 +44,7 @@ create table if not exists public.trend_ideas (
   competition text not null check (competition in ('low','medium','high')),
   reasoning text not null default '',
   source text not null check (source in ('simulated','ai-generated','verified')),
+  market jsonb,                                  -- live Etsy market snapshot (see migrations/002)
   saved boolean not null default false,
   created_at timestamptz not null default now()
 );

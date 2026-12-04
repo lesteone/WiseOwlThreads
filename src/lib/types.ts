@@ -66,8 +66,31 @@ export interface TrendIdea {
   reasoning: string;
   /** "simulated" = sample/mock, "ai-generated" = model brainstorm (unverified), "verified" = backed by real market data */
   source: DataSource;
+  /** Live marketplace measurements (competition, prices). Demand is not included. */
+  market?: MarketSnapshot | null;
   saved: boolean;
   createdAt: string;
+}
+
+export interface MarketKeywordStat {
+  keyword: string;
+  /** Total active Etsy listings matching the keyword (Etsy's reported count). */
+  activeListings: number;
+}
+
+/** Measured from the Etsy Open API at `fetchedAt`. */
+export interface MarketSnapshot {
+  source: "etsy";
+  fetchedAt: string;
+  keywords: MarketKeywordStat[];
+  /** Listings sampled for price/tag analysis (Etsy's top results per keyword). */
+  sampleSize: number;
+  currency: string | null;
+  price: { min: number; p25: number; median: number; p75: number; max: number } | null;
+  avgFavorites: number | null;
+  topTags: { tag: string; count: number }[];
+  /** Derived from the median keyword listing count using fixed thresholds. */
+  competition: Competition;
 }
 
 export interface DesignBrief {

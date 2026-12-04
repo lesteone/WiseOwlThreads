@@ -26,13 +26,15 @@ export const config = {
 };
 
 export const isOpenAIEnabled = () => !!config.openai.apiKey && !config.forceMockAI;
+/** Read-only market data needs only the app key; listing drafts will also need OAuth + shop id. */
+export const isEtsyMarketEnabled = () => !!config.etsy.apiKey && !!config.etsy.secret;
 export const isSupabaseEnabled = () => !!config.supabase.url && !!config.supabase.anonKey;
 
 export function getIntegrationStatuses(): IntegrationStatus[] {
   const ai = isOpenAIEnabled();
   const sb = isSupabaseEnabled();
   const shop = !!config.shopify.domain && !!config.shopify.token;
-  const etsy = !!config.etsy.apiKey && !!config.etsy.shopId;
+  const etsy = isEtsyMarketEnabled();
   const print = !!config.print.provider && !!config.print.apiKey;
   return [
     {
@@ -69,10 +71,10 @@ export function getIntegrationStatuses(): IntegrationStatus[] {
       id: "etsy",
       name: "Etsy Open API v3",
       configured: etsy,
-      mode: "not-connected",
+      mode: etsy ? "live" : "not-connected",
       detail: etsy
-        ? "Credentials detected. OAuth + draft listings are not implemented yet — no calls are made."
-        : "Not connected. Requires an Etsy app key and OAuth (coming soon).",
+        ? "Market data is live in Trend Radar (listing counts, prices, tags). Draft listings need OAuth and aren't built yet."
+        : "Not connected. Add your app keystring and shared secret to enable live market data in Trend Radar.",
       envVars: ["ETSY_API_KEY", "ETSY_SHARED_SECRET", "ETSY_SHOP_ID"],
     },
     {
