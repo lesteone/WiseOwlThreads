@@ -13,7 +13,7 @@ const SAMPLE_PER_KEYWORD = 100; // Etsy's max page size for this endpoint
 const MAX_KEYWORDS = 3; // keep well within Etsy's per-second/day rate limits
 
 // Rule-of-thumb thresholds on the median keyword's active listing count.
-const COMPETITION_THRESHOLDS = { low: 5_000, medium: 50_000 };
+const COMPETITION_THRESHOLDS = { low: 10_000, medium: 100_000 }; // calibrated on real apparel keywords (Dec 2026)
 
 export class EtsyApiError extends Error {
   constructor(message: string, public status: number) {

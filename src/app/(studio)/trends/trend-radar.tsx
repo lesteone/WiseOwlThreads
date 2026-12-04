@@ -362,7 +362,7 @@ function MarketPanel({ t, etsyLive, researching, onResearch }: { t: TrendIdea } 
             </div>
           )}
           <p className="text-[11px] leading-relaxed text-zinc-400">
-            Measured on Etsy {formatDate(m.fetchedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}. Competition: under 5k listings = low, under 50k = medium (rule of thumb). Shows supply and pricing only, not how many people are searching.
+            Measured on Etsy {formatDate(m.fetchedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}. Competition: under 10k listings = low, under 100k = medium, above = high (rule of thumb). Shows supply and pricing only, not how many people are searching.
           </p>
         </div>
       )}

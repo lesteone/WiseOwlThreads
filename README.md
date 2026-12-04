@@ -73,6 +73,26 @@ The service-role key is **not** needed. Every query runs as the signed-in user, 
 
 ---
 
+## Enabling live Etsy market data (Trend Radar)
+
+1. Register an app at <https://www.etsy.com/developers> and wait for approval.
+2. Set these server-side variables (in `.env.local` locally, and in Vercel under Settings → Environment Variables), then redeploy:
+   ```bash
+   ETSY_API_KEY=your_keystring
+   ETSY_SHARED_SECRET=your_shared_secret
+   ```
+3. If you use Supabase, run [`supabase/migrations/002_trend_market_data.sql`](supabase/migrations/002_trend_market_data.sql) once. The in-app setup check will remind you if you forget.
+
+Each idea in Trend Radar then gets an **Etsy data** button. It calls Etsy's public `findAllListingsActive` endpoint for up to 3 of the idea's keywords and stores:
+- the number of active listings per keyword
+- price quartiles across up to 100 top-ranked listings per keyword, in the most common currency
+- average favorites per listing
+- the tags competitors use most
+
+Competition is derived from the median keyword's listing count: under 10k is low, under 100k is medium, anything higher is high. These thresholds were calibrated on real apparel keywords. **This measures supply and pricing, not demand.** Opportunity scores stay estimates until a demand source such as the Google Trends API is added. Broad keywords like "nurse gift" also match non-apparel items, so prefer specific product keywords.
+
+No OAuth is needed for this. Creating listing drafts in your shop will need OAuth and isn't built yet.
+
 ## Deploying to Vercel
 
 1. Push the repo to GitHub and import it in Vercel.
