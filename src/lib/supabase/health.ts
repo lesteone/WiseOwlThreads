@@ -22,12 +22,15 @@ export async function checkSupabaseSetup(sb: SupabaseClient, userId: string): Pr
   for (const { t, res } of results) {
     if (!res.error) continue;
     const missing = /does not exist|schema cache|PGRST205|42P01/i.test(`${res.error.message} ${res.error.code}`);
+    const denied = res.error.code === "42501" || /permission denied/i.test(res.error.message);
     problems.push({
       check: `Table public.${t}`,
       message: `${res.error.message}${res.error.code ? ` (${res.error.code})` : ""}`,
       hint: missing
         ? "The table is missing. Run supabase/schema.sql in the Supabase SQL Editor (it is safe to run again)."
-        : "Check that schema.sql ran completely, including the Row Level Security section at the end.",
+        : denied
+          ? "Signed-in users have no privileges on this table. Run the \"Table privileges\" grant statements from supabase/schema.sql (or the whole file again) in the Supabase SQL Editor."
+          : "Check that schema.sql ran completely, including the Row Level Security section at the end.",
     });
   }
   const bucket = await sb.storage.from(config.supabase.bucket).list(userId, { limit: 1 });

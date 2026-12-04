@@ -148,6 +148,17 @@ create table if not exists public.integration_credentials (
   unique (user_id, provider)
 );
 
+-- ── Table privileges ─────────────────────────────────────────
+-- Newer Supabase projects no longer grant table access to API roles
+-- automatically. Only signed-in users get access (never anon); RLS below
+-- then limits each user to their own rows.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on
+  public.profiles, public.trend_ideas, public.design_projects, public.designs,
+  public.product_listings, public.launch_workflows, public.mockups,
+  public.user_settings, public.integration_credentials
+to authenticated;
+
 -- ── Row Level Security ───────────────────────────────────────
 do $$
 declare t text;
