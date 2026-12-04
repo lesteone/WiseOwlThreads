@@ -13,7 +13,8 @@ import { PageHeader } from "@/components/ui/page-header";
 import { PaletteSwatches } from "@/components/ui/palette";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/client-api";
-import { DESIGN_STYLES, SEASONS, type MarketSnapshot, type TrendIdea } from "@/lib/types";
+import { listingWindowText, SEASON_INFO, seasonLabel, seasonStatus, sellingCalendar } from "@/lib/seasonal";
+import { DESIGN_STYLES, SEASONS, type MarketSnapshot, type Season, type TrendIdea } from "@/lib/types";
 import { formatDate, labelFor, timeAgo, titleCase } from "@/lib/utils";
 
 const SOURCE = {
@@ -21,6 +22,18 @@ const SOURCE = {
   "ai-generated": { label: "AI brainstorm · unverified", tone: "blue" as const, icon: <Sparkles className="size-3" /> },
   verified: { label: "Verified research", tone: "green" as const, icon: <ShieldCheck className="size-3" /> },
 };
+
+const TIMING_RANK = { now: 0, soon: 1, off: 2 } as const;
+const timing = (t: TrendIdea) => seasonStatus(t.season as Season);
+
+function TimingBadge({ season }: { season: string }) {
+  const st = seasonStatus(season as Season);
+  const label = seasonLabel(season);
+  if (season === "evergreen") return <Badge>Evergreen</Badge>;
+  if (st.status === "now") return <Badge tone="green" title={`List ${listingWindowText(season as Season)}`}>{label} · selling now{st.daysLeft != null && st.daysLeft <= 21 ? ` · ${st.daysLeft}d left` : ""}</Badge>;
+  if (st.status === "soon") return <Badge tone="blue" title={`List ${listingWindowText(season as Season)}`}>{label} · design now, list in {st.opensIn}d</Badge>;
+  return <Badge tone="neutral" title={`List ${listingWindowText(season as Season)}`}>{label} · out of season</Badge>;
+}
 
 const uniq = (xs: string[]) => Array.from(new Set(xs.filter(Boolean))).sort();
 
@@ -33,7 +46,9 @@ export function TrendRadar({ initial, aiLive, etsyLive }: { initial: TrendIdea[]
   const [aesthetic, setAesthetic] = useState("");
   const [audience, setAudience] = useState("");
   const [savedOnly, setSavedOnly] = useState(false);
-  const [sort, setSort] = useState<"score" | "newest" | "competition">("score");
+  const [sort, setSort] = useState<"timing" | "score" | "newest" | "competition">("timing");
+  const [hideOff, setHideOff] = useState(true);
+  const calendar = useMemo(() => sellingCalendar(), []);
   const [open, setOpen] = useState<TrendIdea | null>(null);
   const [generating, setGenerating] = useState(false);
   const [researching, setResearching] = useState<string | null>(null);
@@ -47,9 +62,15 @@ export function TrendRadar({ initial, aiLive, etsyLive }: { initial: TrendIdea[]
     const comp = { low: 0, medium: 1, high: 2 };
     return trends
       .filter((t) => (!niche || t.niche === niche) && (!season || t.season === season) && (!aesthetic || t.aesthetic === aesthetic) && (!audience || t.audience === audience) && (!savedOnly || t.saved))
+      .filter((t) => !hideOff || season === t.season || timing(t).status !== "off")
       .filter((t) => !term || [t.title, t.concept, t.niche, t.audience, ...t.keywords, ...t.phrases].join(" ").toLowerCase().includes(term))
-      .sort((a, b) => (sort === "score" ? b.opportunityScore - a.opportunityScore : sort === "newest" ? b.createdAt.localeCompare(a.createdAt) : comp[a.competition] - comp[b.competition]));
-  }, [trends, q, niche, season, aesthetic, audience, savedOnly, sort]);
+      .sort((a, b) =>
+        sort === "timing"
+          ? TIMING_RANK[timing(a).status] - TIMING_RANK[timing(b).status] || Number(a.season === "evergreen") - Number(b.season === "evergreen") || b.opportunityScore - a.opportunityScore
+          : sort === "score" ? b.opportunityScore - a.opportunityScore : sort === "newest" ? b.createdAt.localeCompare(a.createdAt) : comp[a.competition] - comp[b.competition],
+      );
+  }, [trends, q, niche, season, aesthetic, audience, savedOnly, sort, hideOff]);
+  const hiddenOff = trends.filter((t) => timing(t).status === "off").length;
 
   async function toggleSave(t: TrendIdea) {
     setTrends((xs) => xs.map((x) => (x.id === t.id ? { ...x, saved: !x.saved } : x)));
@@ -143,6 +164,25 @@ export function TrendRadar({ initial, aiLive, etsyLive }: { initial: TrendIdea[]
         </p>
       </div>
 
+      <Card className="mb-4 p-4">
+        <div className="flex flex-col gap-3 text-sm md:flex-row md:items-start">
+          <p className="w-36 shrink-0 font-medium">Selling calendar</p>
+          <div className="flex flex-1 flex-wrap gap-1.5">
+            {calendar.now.map((r) => (
+              <button key={r.season} onClick={() => setSeason(season === r.season ? "" : r.season)} className={cn("rounded-full px-2.5 py-1 text-xs ring-1", season === r.season ? "bg-emerald-600 text-white ring-emerald-600" : "bg-emerald-50 text-emerald-800 ring-emerald-200 hover:bg-emerald-100")} title={`List ${listingWindowText(r.season)}`}>
+                {r.info.label} · now{r.daysLeft != null ? ` (${r.daysLeft}d left)` : ""}
+              </button>
+            ))}
+            {calendar.soon.map((r) => (
+              <button key={r.season} onClick={() => setSeason(season === r.season ? "" : r.season)} className={cn("rounded-full px-2.5 py-1 text-xs ring-1", season === r.season ? "bg-sky-600 text-white ring-sky-600" : "bg-sky-50 text-sky-800 ring-sky-200 hover:bg-sky-100")} title={`List ${listingWindowText(r.season)}`}>
+                {r.info.label} · in {r.opensIn}d
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="mt-2 text-xs text-zinc-500">Green: list now. Blue: design now so listings are live when the window opens. Click one to filter, then Generate for ideas in that season. Windows allow for production and shipping time.</p>
+      </Card>
+
       <Card className="mb-6 p-3">
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[1.4fr_repeat(5,1fr)]">
           <div className="relative sm:col-span-2 lg:col-span-1">
@@ -155,7 +195,7 @@ export function TrendRadar({ initial, aiLive, etsyLive }: { initial: TrendIdea[]
           </Select>
           <Select value={season} onChange={(e) => setSeason(e.target.value)} aria-label="Season">
             <option value="">All seasons</option>
-            {SEASONS.map((s) => <option key={s} value={s}>{titleCase(s)}</option>)}
+            {SEASONS.map((s) => { const st = seasonStatus(s); return <option key={s} value={s}>{seasonLabel(s)}{s === "evergreen" ? "" : st.status === "now" ? " — selling now" : st.status === "soon" ? " — coming up" : " — out of season"}</option>; })}
           </Select>
           <Select value={aesthetic} onChange={(e) => setAesthetic(e.target.value)} aria-label="Aesthetic">
             <option value="">All aesthetics</option>
@@ -166,6 +206,7 @@ export function TrendRadar({ initial, aiLive, etsyLive }: { initial: TrendIdea[]
             {audiences.map((a) => <option key={a}>{a}</option>)}
           </Select>
           <Select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} aria-label="Sort">
+            <option value="timing">Best timing</option>
             <option value="score">Highest opportunity</option>
             <option value="competition">Lowest competition</option>
             <option value="newest">Newest</option>
@@ -176,6 +217,12 @@ export function TrendRadar({ initial, aiLive, etsyLive }: { initial: TrendIdea[]
             <input type="checkbox" checked={savedOnly} onChange={(e) => setSavedOnly(e.target.checked)} className="accent-brand-600" />
             Saved ideas only
           </label>
+          {hiddenOff > 0 && (
+            <label className="flex items-center gap-2 text-xs text-zinc-600">
+              <input type="checkbox" checked={hideOff} onChange={(e) => setHideOff(e.target.checked)} className="accent-brand-600" />
+              Hide out-of-season ({hiddenOff})
+            </label>
+          )}
           <span className="flex items-center gap-3 text-xs text-zinc-400">
             {filtered.length} of {trends.length} ideas
             {activeFilters > 0 && (
@@ -251,7 +298,7 @@ function TrendCard({ trend: t, onOpen, onToggleSave, etsyLive, researching, onRe
       <p className="mt-3 line-clamp-2 text-sm text-zinc-600">{t.concept}</p>
       <div className="mt-3 flex flex-wrap gap-1.5">
         <Badge tone="brand">{labelFor(DESIGN_STYLES, t.style)}</Badge>
-        <Badge>{titleCase(t.season)}</Badge>
+        <TimingBadge season={t.season} />
         <Badge>{t.aesthetic}</Badge>
         <Badge tone={compTone[t.competition]}>{titleCase(t.competition)} competition{t.market ? " · Etsy" : ""}</Badge>
       </div>
@@ -291,7 +338,7 @@ function TrendDetail({ t, etsyLive, researching, onResearch }: { t: TrendIdea } 
     ["Suggested artwork", t.suggestedArtwork],
     ["Design style", labelFor(DESIGN_STYLES, t.style)],
     ["Aesthetic", t.aesthetic],
-    ["Seasonality", titleCase(t.season)],
+    ["Seasonality", <span key="s" className="flex flex-wrap items-center gap-2"><TimingBadge season={t.season} />{t.season !== "evergreen" && <span className="text-xs text-zinc-500">Peak {SEASON_INFO[t.season as Season]?.peak} · list {listingWindowText(t.season as Season)}</span>}</span>],
     ["Competition", <span key="c" className="flex items-center gap-2"><Badge tone={compTone[t.competition]}>{titleCase(t.competition)}</Badge><span className="text-xs text-zinc-500">{t.market ? "measured on Etsy" : "estimate"}</span></span>],
   ];
   return (

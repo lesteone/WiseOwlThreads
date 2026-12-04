@@ -5,6 +5,7 @@ import { config, isOpenAIEnabled } from "../config";
 import { DESIGN_STYLES, PRODUCT_TYPES, SEASONS, type AppSettings, type Design, type DesignBrief, type ListingTemplate, type ProductType } from "../types";
 import { generateMockArtwork, PRINT_H, PRINT_W } from "./mock-artwork";
 import { mockListing, mockTrends, type ListingDraft, type TrendDraft } from "./mock-text";
+import { calendarForPrompt } from "../seasonal";
 import { buildImagePrompt, buildListingSystemPrompt, buildListingUserPrompt } from "./prompts";
 
 /**
@@ -61,7 +62,7 @@ const mockProvider: AIProvider = {
 // ── OpenAI ───────────────────────────────────────────────────
 // Models sometimes return near-miss values ("Vintage", "christmas", "#fff").
 // Normalise them instead of rejecting the whole response.
-const norm = (v: unknown) => String(v ?? "").toLowerCase().trim().replace(/[\s_]+/g, "-");
+const norm = (v: unknown) => String(v ?? "").toLowerCase().trim().replace(/['’.]/g, "").replace(/[\s_/]+/g, "-").replace(/-+/g, "-");
 function lenientEnum<T extends string>(values: readonly T[], fallback: T, aliases: Record<string, T> = {}) {
   return z.unknown().optional().transform((v): T => {
     const n = norm(v);
@@ -130,7 +131,7 @@ const TrendIdeaSchema = z.object({
   }),
   style: lenientEnum(STYLE_IDS, "typography", { vintage: "vintage-distressed", distressed: "vintage-distressed", funny: "funny-sarcastic", sarcastic: "funny-sarcastic", humor: "funny-sarcastic", cute: "cute-illustration", kawaii: "cute-illustration", illustration: "cute-illustration", collegiate: "varsity", outdoors: "nature", boho: "nature", y2k: "retro", grunge: "gothic", goth: "gothic", minimal: "minimalist", urban: "streetwear", cowboy: "western", text: "typography" }),
   aesthetic: text,
-  season: lenientEnum(SEASONS, "evergreen", { autumn: "fall", christmas: "holiday", "valentine's-day": "valentines", valentine: "valentines", "all-year": "evergreen", "year-round": "evergreen", easter: "spring" }),
+  season: lenientEnum(SEASONS, "evergreen", { autumn: "fall", christmas: "holiday", xmas: "holiday", holidays: "holiday", valentine: "valentines", "valentines-day": "valentines", "all-year": "evergreen", "year-round": "evergreen", "independence-day": "july-4th", "fourth-of-july": "july-4th", "4th-of-july": "july-4th", "new-years": "new-year", "new-years-eve": "new-year", nye: "new-year", "mothers-day": "mothers-day", "fathers-day": "fathers-day", "st-patricks-day": "st-patricks", "saint-patricks-day": "st-patricks", "back-to-school": "back-to-school", grad: "graduation" }),
   keywords: strArray(8),
   opportunityScore: z.coerce.number().optional().catch(50).transform((v) => { const n = v ?? 50; return Math.round(Math.min(100, Math.max(0, n <= 1 && n > 0 ? n * 100 : n))); }),
   competition: lenientEnum(["low", "medium", "high"] as const, "medium", { moderate: "medium", mid: "medium" }),
@@ -198,7 +199,13 @@ function openaiProvider(): AIProvider {
     },
     async generateTrends(filters) {
       const count = filters.count ?? 4;
-      const system = `You brainstorm print-on-demand apparel and accessory design opportunities for an Etsy seller. You do NOT have access to live sales or search data, so present scores as rough judgement, and say so in "reasoning". Never suggest trademarked brands, characters, sports teams, car makers, celebrities or copyrighted phrases.
+      const system = `You brainstorm print-on-demand apparel and accessory design opportunities for an Etsy seller.
+
+SELLING CALENDAR
+${calendarForPrompt()}
+Unless the user's filters name a season, make roughly half the ideas target the NOW/SOON seasons (prefer ones with the most selling time left) and the rest evergreen. Never return an out-of-season idea unless filters.season asks for it. In "reasoning", say when to list it and why the timing works.
+`
+        + ` You do NOT have access to live sales or search data, so present scores as rough judgement, and say so in "reasoning". Never suggest trademarked brands, characters, sports teams, car makers, celebrities or copyrighted phrases.
 Return ONLY a JSON object of the form {"ideas": [ ... ]} with exactly ${count} ideas. Each idea has these keys:
 - title, audience, niche, concept, suggestedArtwork, aesthetic, reasoning: strings
 - phrases: array of 3 short original slogan strings

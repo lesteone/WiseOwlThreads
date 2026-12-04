@@ -12,9 +12,9 @@ const tones = {
 } as const;
 export type BadgeTone = keyof typeof tones;
 
-export function Badge({ tone = "neutral", children, className, icon }: { tone?: BadgeTone; children: ReactNode; className?: string; icon?: ReactNode }) {
+export function Badge({ tone = "neutral", children, className, icon, title }: { tone?: BadgeTone; children: ReactNode; className?: string; icon?: ReactNode; title?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium leading-5 whitespace-nowrap", tones[tone], className)}>
+    <span title={title} className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium leading-5 whitespace-nowrap", tones[tone], className)}>
       {icon}
       {children}
     </span>

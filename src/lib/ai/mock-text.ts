@@ -1,3 +1,4 @@
+import { listingWindowText, SEASON_INFO, seasonStatus, sellingCalendar } from "../seasonal";
 import {
   DESIGN_STYLES,
   PRODUCT_TYPES,
@@ -139,7 +140,10 @@ export type TrendDraft = Omit<TrendIdea, "id" | "saved" | "createdAt">;
 
 export function mockTrends(opts: { niche?: string; season?: string; aesthetic?: string; audience?: string; count?: number; salt?: string }): TrendDraft[] {
   const r = seededRandom(hashString(JSON.stringify(opts) + (opts.salt ?? Date.now())));
-  const niches = Object.keys(NICHE_POOL).filter((n) => !opts.niche || n.toLowerCase() === opts.niche.toLowerCase());
+  const cal = sellingCalendar();
+  const timely = [...cal.now, ...cal.soon].map((x) => x.season).filter((x) => x !== "halloween");
+  const halloweenOk = opts.season === "halloween" || seasonStatus("halloween").status !== "off";
+  const niches = Object.keys(NICHE_POOL).filter((n) => (!opts.niche || n.toLowerCase() === opts.niche.toLowerCase()) && (n !== "Halloween" || halloweenOk || !!opts.niche));
   const nicheList = niches.length ? niches : Object.keys(NICHE_POOL);
   const out: TrendDraft[] = [];
   for (let i = 0; i < (opts.count ?? 4); i++) {
@@ -147,7 +151,7 @@ export function mockTrends(opts: { niche?: string; season?: string; aesthetic?: 
     const pool = NICHE_POOL[niche];
     const style = pick(NICHE_STYLE[niche], r);
     const phrase = pick(pool.phrases, r);
-    const season: Season = (opts.season as Season) || (niche === "Halloween" ? "halloween" : pick(["evergreen", "evergreen", "spring", "summer", "fall", "holiday"] as Season[], r));
+    const season: Season = (opts.season as Season) || (niche === "Halloween" ? "halloween" : (timely.length && r() < 0.5 ? pick(timely, r) : "evergreen"));
     const score = Math.round(55 + r() * 40);
     const competition: Competition = score > 85 ? "medium" : pick(["low", "medium", "high"] as Competition[], r);
     const audience = opts.audience || pick(pool.audiences, r);
@@ -165,7 +169,7 @@ export function mockTrends(opts: { niche?: string; season?: string; aesthetic?: 
       keywords: [`${niche.toLowerCase()} shirt`, `${phrase.toLowerCase()}`, `gift for ${audience.toLowerCase().split(" ").slice(-1)[0]}`, `${style.replace("-", " ")} tee`],
       opportunityScore: score,
       competition,
-      reasoning: `Simulated estimate: ${niche} is a gift-driven niche with repeat buyers; "${phrase}" is phrase-led and easy to adapt across tees, sweatshirts and tumblers. ${competition === "low" ? "Few close matches in this exact style combination." : "Popular phrasing, so differentiation must come from the artwork style."} Validate with real search data before investing heavily.`,
+      reasoning: `${season !== "evergreen" ? `Timing: list during ${listingWindowText(season)} (peak ${SEASON_INFO[season].peak}). ` : ""}Simulated estimate: ${niche} is a gift-driven niche with repeat buyers; "${phrase}" is phrase-led and easy to adapt across tees, sweatshirts and tumblers. ${competition === "low" ? "Few close matches in this exact style combination." : "Popular phrasing, so differentiation must come from the artwork style."} Validate with real search data before investing heavily.`,
       source: "simulated",
     });
   }

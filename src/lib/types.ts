@@ -42,7 +42,10 @@ export type PrintPlacement = (typeof PRINT_PLACEMENTS)[number]["id"];
 export const COMPLEXITY = ["simple", "moderate", "detailed"] as const;
 export type Complexity = (typeof COMPLEXITY)[number];
 
-export const SEASONS = ["evergreen", "spring", "summer", "fall", "winter", "halloween", "holiday", "valentines"] as const;
+export const SEASONS = [
+  "evergreen", "winter", "valentines", "st-patricks", "easter", "spring", "mothers-day", "graduation", "fathers-day",
+  "summer", "july-4th", "back-to-school", "fall", "halloween", "thanksgiving", "holiday", "new-year",
+] as const;
 export type Season = (typeof SEASONS)[number];
 
 export type DataSource = "simulated" | "ai-generated" | "verified";
