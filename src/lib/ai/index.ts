@@ -2,7 +2,7 @@ import "server-only";
 import OpenAI from "openai";
 import { z } from "zod";
 import { config, isOpenAIEnabled } from "../config";
-import type { AppSettings, Design, DesignBrief, ListingTemplate, ProductType } from "../types";
+import { DESIGN_STYLES, PRODUCT_TYPES, SEASONS, type AppSettings, type Design, type DesignBrief, type ListingTemplate, type ProductType } from "../types";
 import { generateMockArtwork, PRINT_H, PRINT_W } from "./mock-artwork";
 import { mockListing, mockTrends, type ListingDraft, type TrendDraft } from "./mock-text";
 import { buildImagePrompt, buildListingSystemPrompt, buildListingUserPrompt } from "./prompts";
@@ -59,46 +59,86 @@ const mockProvider: AIProvider = {
 };
 
 // ── OpenAI ───────────────────────────────────────────────────
-const ListingSchema = z.object({
-  etsyTitle: z.string().transform((s) => s.slice(0, 140)),
-  shopifyTitle: z.string(),
-  description: z.string(),
-  etsyTags: z.array(z.string()).transform((t) => Array.from(new Set(t.map((x) => x.toLowerCase().trim().slice(0, 20)))).slice(0, 13)),
-  seoKeywords: z.array(z.string()),
-  metaDescription: z.string().transform((s) => s.slice(0, 160)),
-  altText: z.string(),
-  pricing: z.array(
-    z.object({
-      productType: z.enum(["tshirt", "sweatshirt", "hoodie", "tumbler", "mousepad", "tote"]),
-      price: z.coerce.number(),
-      compareAt: z.coerce.number().nullable().optional(),
-      rationale: z.string().default(""),
-    }),
-  ),
-  attributes: z.record(z.string(), z.coerce.string()),
-  socialCaptions: z.array(z.object({ platform: z.enum(["instagram", "pinterest", "tiktok", "facebook"]), text: z.string() })),
+// Models sometimes return near-miss values ("Vintage", "christmas", "#fff").
+// Normalise them instead of rejecting the whole response.
+const norm = (v: unknown) => String(v ?? "").toLowerCase().trim().replace(/[\s_]+/g, "-");
+function lenientEnum<T extends string>(values: readonly T[], fallback: T, aliases: Record<string, T> = {}) {
+  return z.unknown().optional().transform((v): T => {
+    const n = norm(v);
+    if ((values as readonly string[]).includes(n)) return n as T;
+    if (aliases[n]) return aliases[n];
+    return values.find((x) => n.includes(x) || x.includes(n) || x.split("-").some((part) => part.length > 3 && n.includes(part))) ?? fallback;
+  });
+}
+const strArray = (max?: number) =>
+  z.unknown().optional().transform((v) => {
+    const arr = Array.isArray(v) ? v : typeof v === "string" ? v.split(/[,;\n]/) : [];
+    const out = arr.map((x) => String(x ?? "").trim()).filter(Boolean);
+    return max ? out.slice(0, max) : out;
+  });
+// .optional(): in zod 4 a missing key otherwise fails even for z.unknown().
+const text = z.unknown().optional().transform((v) => (v == null ? "" : String(v)));
+
+const STYLE_IDS = DESIGN_STYLES.map((s) => s.id);
+const PRODUCT_IDS = PRODUCT_TYPES.map((p) => p.id);
+const PLATFORMS = ["instagram", "pinterest", "tiktok", "facebook"] as const;
+
+const PRODUCT_ALIASES: Record<string, ProductType> = { "t-shirt": "tshirt", tee: "tshirt", "t-shirts": "tshirt", shirt: "tshirt", crewneck: "sweatshirt", "mouse-pad": "mousepad", "tote-bag": "tote", tumblers: "tumbler", hoodies: "hoodie", sweatshirts: "sweatshirt" };
+const toProductType = (v: unknown): ProductType | null => {
+  const n = norm(v);
+  return (PRODUCT_IDS as readonly string[]).includes(n) ? (n as ProductType) : (PRODUCT_ALIASES[n] ?? null);
+};
+
+export const ListingSchema = z.object({
+  etsyTitle: text.transform((s) => s.slice(0, 140)),
+  shopifyTitle: text,
+  description: text,
+  etsyTags: strArray().transform((t) => Array.from(new Set(t.map((x) => x.toLowerCase().trim().slice(0, 20)))).slice(0, 13)),
+  seoKeywords: strArray(30),
+  metaDescription: text.transform((s) => s.slice(0, 160)),
+  altText: text,
+  pricing: z
+    .array(z.object({ productType: z.unknown().optional(), price: z.coerce.number().catch(0), compareAt: z.coerce.number().nullable().optional().catch(null), rationale: text }))
+    .catch([])
+    .transform((rows) =>
+      rows
+        .flatMap((r) => {
+          const productType = toProductType(r.productType);
+          return productType ? [{ ...r, productType }] : []; // drop products we don't sell
+        })
+        .filter((r) => r.price > 0),
+    ),
+  attributes: z.record(z.string(), z.unknown()).catch({}).transform((a) => Object.fromEntries(Object.entries(a).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]))),
+  socialCaptions: z
+    .array(z.object({ platform: z.unknown(), text }))
+    .catch([])
+    .transform((rows) => rows.flatMap((r) => { const p = norm(r.platform); const platform = PLATFORMS.find((x) => p.includes(x)); return platform && r.text ? [{ platform, text: r.text }] : []; })),
 });
 
-const TrendSchema = z.object({
-  ideas: z.array(
-    z.object({
-      title: z.string(),
-      audience: z.string(),
-      niche: z.string(),
-      concept: z.string(),
-      suggestedArtwork: z.string(),
-      phrases: z.array(z.string()),
-      palette: z.array(z.string()),
-      style: z.enum(["vintage-distressed", "retro", "western", "minimalist", "streetwear", "gothic", "funny-sarcastic", "varsity", "cute-illustration", "nature", "abstract", "typography"]),
-      aesthetic: z.string(),
-      season: z.enum(["evergreen", "spring", "summer", "fall", "winter", "halloween", "holiday", "valentines"]),
-      keywords: z.array(z.string()),
-      opportunityScore: z.coerce.number().min(0).max(100),
-      competition: z.enum(["low", "medium", "high"]),
-      reasoning: z.string(),
-    }),
-  ),
+const HEX = /^#[0-9a-f]{6}$/i;
+const TrendIdeaSchema = z.object({
+  title: text,
+  audience: text,
+  niche: text,
+  concept: text,
+  suggestedArtwork: text,
+  phrases: strArray(5),
+  palette: strArray().transform((p) => {
+    const hex = p.map((c) => (c.startsWith("#") ? c : `#${c}`)).map((c) => (/^#[0-9a-f]{3}$/i.test(c) ? `#${[...c.slice(1)].map((x) => x + x).join("")}` : c)).filter((c) => HEX.test(c));
+    const fill = ["#1f2937", "#f5f0e6", "#c2410c", "#0f766e"];
+    return [...hex, ...fill].slice(0, Math.max(4, Math.min(hex.length, 5)));
+  }),
+  style: lenientEnum(STYLE_IDS, "typography", { vintage: "vintage-distressed", distressed: "vintage-distressed", funny: "funny-sarcastic", sarcastic: "funny-sarcastic", humor: "funny-sarcastic", cute: "cute-illustration", kawaii: "cute-illustration", illustration: "cute-illustration", collegiate: "varsity", outdoors: "nature", boho: "nature", y2k: "retro", grunge: "gothic", goth: "gothic", minimal: "minimalist", urban: "streetwear", cowboy: "western", text: "typography" }),
+  aesthetic: text,
+  season: lenientEnum(SEASONS, "evergreen", { autumn: "fall", christmas: "holiday", "valentine's-day": "valentines", valentine: "valentines", "all-year": "evergreen", "year-round": "evergreen", easter: "spring" }),
+  keywords: strArray(8),
+  opportunityScore: z.coerce.number().optional().catch(50).transform((v) => { const n = v ?? 50; return Math.round(Math.min(100, Math.max(0, n <= 1 && n > 0 ? n * 100 : n))); }),
+  competition: lenientEnum(["low", "medium", "high"] as const, "medium", { moderate: "medium", mid: "medium" }),
+  reasoning: text,
 });
+export const TrendSchema = z
+  .object({ ideas: z.array(z.unknown()) })
+  .transform(({ ideas }) => ideas.flatMap((i) => { const r = TrendIdeaSchema.safeParse(i); return r.success && r.data.title && r.data.keywords.length ? [r.data] : []; }));
 
 function openaiProvider(): AIProvider {
   const client = new OpenAI({ apiKey: config.openai.apiKey });
@@ -113,7 +153,19 @@ function openaiProvider(): AIProvider {
       ],
     });
     const raw = res.choices[0]?.message?.content ?? "{}";
-    return schema.parse(JSON.parse(raw));
+    let data: unknown;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      console.error("[ai] response was not JSON:", raw.slice(0, 500));
+      throw new z.ZodError([{ code: "custom", path: [], message: "Response was not valid JSON", input: raw }]);
+    }
+    const parsed = schema.safeParse(data);
+    if (!parsed.success) {
+      console.error("[ai] response failed validation:", JSON.stringify(parsed.error.issues).slice(0, 2000));
+      throw parsed.error;
+    }
+    return parsed.data;
   }
 
   return {
@@ -145,14 +197,21 @@ function openaiProvider(): AIProvider {
       return { ...parsed, pricing: parsed.pricing.map((p) => ({ ...p, productType: p.productType as ProductType, compareAt: p.compareAt ?? null })), provider: "openai" };
     },
     async generateTrends(filters) {
-      const system = `You brainstorm print-on-demand apparel design opportunities. You do NOT have access to live sales or search data, so present scores as rough judgement, and say so in "reasoning". Never suggest trademarked brands, characters, sports teams, celebrities or copyrighted phrases. Return JSON: {"ideas": [...]}.`;
-      const user = JSON.stringify({
-        count: filters.count ?? 4,
-        filters,
-        fields: "title, audience, niche, concept, suggestedArtwork, phrases[3], palette[4 hex], style (enum), aesthetic, season (enum), keywords[5], opportunityScore 0-100, competition low|medium|high, reasoning",
-      });
-      const parsed = await json(TrendSchema, system, user);
-      return parsed.ideas.map((i) => ({ ...i, source: "ai-generated" as const }));
+      const count = filters.count ?? 4;
+      const system = `You brainstorm print-on-demand apparel and accessory design opportunities for an Etsy seller. You do NOT have access to live sales or search data, so present scores as rough judgement, and say so in "reasoning". Never suggest trademarked brands, characters, sports teams, car makers, celebrities or copyrighted phrases.
+Return ONLY a JSON object of the form {"ideas": [ ... ]} with exactly ${count} ideas. Each idea has these keys:
+- title, audience, niche, concept, suggestedArtwork, aesthetic, reasoning: strings
+- phrases: array of 3 short original slogan strings
+- palette: array of 4 hex colours like "#1f2937"
+- style: exactly one of ${STYLE_IDS.map((x) => `"${x}"`).join(", ")}
+- season: exactly one of ${SEASONS.map((x) => `"${x}"`).join(", ")}
+- keywords: array of 5 Etsy search phrases a buyer would type (2–4 words each, lowercase)
+- opportunityScore: integer 0–100
+- competition: "low", "medium" or "high"`;
+      const user = JSON.stringify({ count, filters });
+      const ideas = await json(TrendSchema, system, user);
+      if (!ideas.length) throw new z.ZodError([{ code: "custom", path: ["ideas"], message: "No usable ideas", input: null }]);
+      return ideas.map((i) => ({ ...i, source: "ai-generated" as const }));
     },
   };
 }

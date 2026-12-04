@@ -85,13 +85,26 @@ export function TrendRadar({ initial, aiLive, etsyLive }: { initial: TrendIdea[]
     }
   }
 
+  const sampleCount = trends.filter((t) => t.source === "simulated" && !t.saved).length;
+  async function clearSamples() {
+    if (!confirm(`Remove ${sampleCount} sample idea${sampleCount === 1 ? "" : "s"}? Saved ideas are kept.`)) return;
+    try {
+      const r = await api<{ removed: number }>("/api/trends?source=simulated", { method: "DELETE" });
+      setTrends((xs) => xs.filter((t) => t.source !== "simulated" || t.saved));
+      toast(`${r.removed} sample ideas removed`);
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  }
+
   async function generate() {
     setGenerating(true);
     try {
       const created = await api<TrendIdea[]>("/api/trends", { body: { niche: niche || undefined, season: season || undefined, aesthetic: aesthetic || undefined, audience: audience || undefined, count: 4 } });
       setTrends((xs) => [...created, ...xs]);
       setSort("newest");
-      toast(`${created.length} new ideas added`);
+      const withData = created.filter((t) => t.market).length;
+      toast(`${created.length} new ideas added${withData ? ` · ${withData} with live Etsy data` : ""}`);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -108,10 +121,13 @@ export function TrendRadar({ initial, aiLive, etsyLive }: { initial: TrendIdea[]
         title="Trend Radar"
         description="Browse design opportunities, save the promising ones, and turn them into design projects."
         actions={
-          <Button onClick={generate} loading={generating}>
-            <Wand2 className="size-4" />
-            Generate {activeFilters ? "matching " : ""}ideas
-          </Button>
+          <>
+            {sampleCount > 0 && <Button variant="secondary" onClick={clearSamples}>Remove sample ideas</Button>}
+            <Button onClick={generate} loading={generating}>
+              <Wand2 className="size-4" />
+              Generate {activeFilters ? "matching " : ""}ideas
+            </Button>
+          </>
         }
       />
 

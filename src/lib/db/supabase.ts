@@ -1,6 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { config } from "../config";
+import { config, isOpenAIEnabled } from "../config";
 import { DEFAULT_SETTINGS, SAMPLE_TRENDS } from "../sample-data";
 import type { AppSettings } from "../types";
 import { uid } from "../utils";
@@ -68,10 +68,12 @@ export function createSupabaseRepository(sb: SupabaseClient, userId: string): Re
     userId,
     trends: {
       ...trends,
-      // Give new accounts the clearly-labelled simulated sample ideas.
+      // Give new accounts the clearly-labelled simulated sample ideas, but only
+      // while AI is off: with OpenAI live, an empty list stays empty (so
+      // "Remove sample ideas" sticks).
       async list() {
         const rows = await trends.list();
-        if (rows.length) return rows;
+        if (rows.length || isOpenAIEnabled()) return rows;
         return trends.insertMany(SAMPLE_TRENDS.map((t) => ({ ...t, id: uid("trd") })));
       },
     },
