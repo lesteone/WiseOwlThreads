@@ -1,0 +1,89 @@
+import "server-only";
+import type { IntegrationStatus } from "./types";
+
+/** Server-only view of the environment. Never import this from a client component. */
+const env = (k: string) => (process.env[k] ?? "").trim();
+
+export const config = {
+  openai: {
+    apiKey: env("OPENAI_API_KEY"),
+    imageModel: env("OPENAI_IMAGE_MODEL") || "gpt-image-1.5",
+    textModel: env("OPENAI_TEXT_MODEL") || "gpt-5.4-mini",
+  },
+  forceMockAI: env("AI_FORCE_MOCK") === "true",
+  supabase: {
+    url: env("NEXT_PUBLIC_SUPABASE_URL"),
+    anonKey: env("NEXT_PUBLIC_SUPABASE_ANON_KEY"),
+    bucket: env("SUPABASE_ARTWORK_BUCKET") || "artwork",
+  },
+  shopify: {
+    domain: env("SHOPIFY_STORE_DOMAIN"),
+    token: env("SHOPIFY_ADMIN_ACCESS_TOKEN"),
+    apiVersion: env("SHOPIFY_API_VERSION") || "2025-10",
+  },
+  etsy: { apiKey: env("ETSY_API_KEY"), secret: env("ETSY_SHARED_SECRET"), shopId: env("ETSY_SHOP_ID") },
+  print: { provider: env("PRINT_PROVIDER"), apiKey: env("PRINT_PROVIDER_API_KEY") },
+};
+
+export const isOpenAIEnabled = () => !!config.openai.apiKey && !config.forceMockAI;
+export const isSupabaseEnabled = () => !!config.supabase.url && !!config.supabase.anonKey;
+
+export function getIntegrationStatuses(): IntegrationStatus[] {
+  const ai = isOpenAIEnabled();
+  const sb = isSupabaseEnabled();
+  const shop = !!config.shopify.domain && !!config.shopify.token;
+  const etsy = !!config.etsy.apiKey && !!config.etsy.shopId;
+  const print = !!config.print.provider && !!config.print.apiKey;
+  return [
+    {
+      id: "openai",
+      name: "OpenAI",
+      configured: ai,
+      mode: ai ? "live" : "mock",
+      detail: ai
+        ? `Images: ${config.openai.imageModel} · Text: ${config.openai.textModel}`
+        : config.forceMockAI
+          ? "AI_FORCE_MOCK=true — using the built-in simulator."
+          : "No API key — artwork and copy come from the built-in simulator.",
+      envVars: ["OPENAI_API_KEY", "OPENAI_IMAGE_MODEL", "OPENAI_TEXT_MODEL"],
+    },
+    {
+      id: "supabase",
+      name: "Supabase",
+      configured: sb,
+      mode: sb ? "live" : "mock",
+      detail: sb ? "Auth, Postgres and Storage are active." : "Not configured — data is stored in the local .data/ folder.",
+      envVars: ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_ARTWORK_BUCKET"],
+    },
+    {
+      id: "shopify",
+      name: "Shopify Admin API",
+      configured: shop,
+      mode: "not-connected",
+      detail: shop
+        ? "Credentials detected. Draft creation is not implemented yet — no calls are made."
+        : "Not connected. Add credentials to enable draft product creation (coming soon).",
+      envVars: ["SHOPIFY_STORE_DOMAIN", "SHOPIFY_ADMIN_ACCESS_TOKEN", "SHOPIFY_API_VERSION"],
+    },
+    {
+      id: "etsy",
+      name: "Etsy Open API v3",
+      configured: etsy,
+      mode: "not-connected",
+      detail: etsy
+        ? "Credentials detected. OAuth + draft listings are not implemented yet — no calls are made."
+        : "Not connected. Requires an Etsy app key and OAuth (coming soon).",
+      envVars: ["ETSY_API_KEY", "ETSY_SHARED_SECRET", "ETSY_SHOP_ID"],
+    },
+    {
+      id: "print",
+      name: "Print provider",
+      configured: print,
+      mode: "not-connected",
+      detail: print
+        ? `${config.print.provider} credentials detected. Mockup/product sync not implemented yet.`
+        : "Not connected. Mockups use built-in placeholders.",
+      envVars: ["PRINT_PROVIDER", "PRINT_PROVIDER_API_KEY"],
+    },
+  ];
+}

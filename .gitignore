@@ -1,0 +1,22 @@
+# dependencies / build output
+node_modules
+.next
+out
+*.tsbuildinfo
+next-env.d.ts
+.vercel
+
+# environment files & secrets (keep the example template)
+.env
+.env*
+!.env.example
+*.pem
+*.key
+
+# local mock-mode data (database + generated artwork)
+.data/
+
+# logs & OS files
+*.log
+npm-debug.log*
+.DS_Store

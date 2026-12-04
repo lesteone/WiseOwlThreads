@@ -1,0 +1,216 @@
+// ─────────────────────────────────────────────────────────────
+// Domain model for MerchFlow Studio.
+// Shared by server (repositories, API routes) and client (UI).
+// ─────────────────────────────────────────────────────────────
+
+export const DESIGN_STYLES = [
+  { id: "vintage-distressed", label: "Vintage distressed" },
+  { id: "retro", label: "Retro" },
+  { id: "western", label: "Western" },
+  { id: "minimalist", label: "Minimalist" },
+  { id: "streetwear", label: "Streetwear" },
+  { id: "gothic", label: "Gothic" },
+  { id: "funny-sarcastic", label: "Funny and sarcastic" },
+  { id: "varsity", label: "Varsity" },
+  { id: "cute-illustration", label: "Cute illustrations" },
+  { id: "nature", label: "Nature" },
+  { id: "abstract", label: "Abstract" },
+  { id: "typography", label: "Typography-based" },
+] as const;
+export type DesignStyle = (typeof DESIGN_STYLES)[number]["id"];
+
+export const PRODUCT_TYPES = [
+  { id: "tshirt", label: "T-shirt", basePrice: 24.99 },
+  { id: "sweatshirt", label: "Sweatshirt", basePrice: 39.99 },
+  { id: "hoodie", label: "Hoodie", basePrice: 49.99 },
+  { id: "tumbler", label: "Tumbler", basePrice: 29.99 },
+  { id: "mousepad", label: "Mouse pad", basePrice: 17.99 },
+  { id: "tote", label: "Tote bag", basePrice: 22.99 },
+] as const;
+export type ProductType = (typeof PRODUCT_TYPES)[number]["id"];
+
+export const PRINT_PLACEMENTS = [
+  { id: "front-center", label: "Front center" },
+  { id: "left-chest", label: "Left chest" },
+  { id: "full-back", label: "Full back" },
+  { id: "sleeve", label: "Sleeve" },
+  { id: "wrap", label: "Wraparound (tumbler)" },
+  { id: "full-surface", label: "Full surface (mouse pad / tote)" },
+] as const;
+export type PrintPlacement = (typeof PRINT_PLACEMENTS)[number]["id"];
+
+export const COMPLEXITY = ["simple", "moderate", "detailed"] as const;
+export type Complexity = (typeof COMPLEXITY)[number];
+
+export const SEASONS = ["evergreen", "spring", "summer", "fall", "winter", "halloween", "holiday", "valentines"] as const;
+export type Season = (typeof SEASONS)[number];
+
+export type DataSource = "simulated" | "ai-generated" | "verified";
+export type Competition = "low" | "medium" | "high";
+
+export interface TrendIdea {
+  id: string;
+  title: string;
+  audience: string;
+  niche: string;
+  concept: string;
+  suggestedArtwork: string;
+  phrases: string[];
+  palette: string[]; // hex colors
+  style: DesignStyle;
+  aesthetic: string;
+  season: Season;
+  keywords: string[];
+  opportunityScore: number; // 0–100
+  competition: Competition;
+  reasoning: string;
+  /** "simulated" = sample/mock, "ai-generated" = model brainstorm (unverified), "verified" = backed by real market data */
+  source: DataSource;
+  saved: boolean;
+  createdAt: string;
+}
+
+export interface DesignBrief {
+  concept: string;
+  text: string;
+  niche: string;
+  audience: string;
+  style: DesignStyle;
+  palette: string[];
+  complexity: Complexity;
+  productType: ProductType;
+  placement: PrintPlacement;
+  instructions: string;
+}
+
+export interface DesignProject {
+  id: string;
+  name: string;
+  trendId?: string | null;
+  brief: DesignBrief;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DesignStatus = "draft" | "saved" | "approved" | "rejected" | "archived";
+
+export interface Design {
+  id: string;
+  projectId: string;
+  name: string;
+  prompt: string;
+  brief: DesignBrief;
+  imageUrl: string;
+  format: "svg" | "png";
+  width: number;
+  height: number;
+  transparent: boolean;
+  provider: "mock" | "openai";
+  /** draft = generated but not yet kept; saved = in library */
+  status: DesignStatus;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PriceSuggestion {
+  productType: ProductType;
+  price: number;
+  compareAt?: number | null;
+  rationale: string;
+}
+
+export interface SocialCaption {
+  platform: "instagram" | "pinterest" | "tiktok" | "facebook";
+  text: string;
+}
+
+export type ListingStatus = "draft" | "reviewed" | "ready";
+
+export interface Listing {
+  id: string;
+  designId: string;
+  templateId: string;
+  etsyTitle: string;
+  shopifyTitle: string;
+  description: string;
+  etsyTags: string[]; // Etsy allows max 13, each ≤ 20 chars
+  seoKeywords: string[];
+  metaDescription: string;
+  altText: string;
+  pricing: PriceSuggestion[];
+  attributes: Record<string, string>;
+  socialCaptions: SocialCaption[];
+  provider: "mock" | "openai";
+  status: ListingStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListingTemplate {
+  id: string;
+  name: string;
+  category: string; // niche or product category
+  tone: string;
+  structure: string; // guidance for description sections
+  builtIn: boolean;
+}
+
+export const WORKFLOW_STEPS = [
+  { key: "design_created", label: "Design created" },
+  { key: "design_approved", label: "Design approved" },
+  { key: "artwork_exported", label: "Artwork exported" },
+  { key: "mockups_created", label: "Mockups created" },
+  { key: "listing_generated", label: "Listing copy generated" },
+  { key: "listing_reviewed", label: "Listing reviewed" },
+  { key: "shopify_draft", label: "Shopify draft created" },
+  { key: "etsy_draft", label: "Etsy draft created" },
+  { key: "published", label: "Published" },
+] as const;
+export type WorkflowStepKey = (typeof WORKFLOW_STEPS)[number]["key"];
+
+export interface WorkflowStep {
+  key: WorkflowStepKey;
+  status: "pending" | "complete";
+  approvedAt?: string | null;
+  note?: string | null;
+}
+
+export interface LaunchWorkflow {
+  id: string;
+  designId: string;
+  listingId?: string | null;
+  steps: WorkflowStep[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Mockup {
+  id: string;
+  designId: string;
+  productType: ProductType;
+  colorVariant: string; // garment/product color name
+  colorHex: string;
+  provider: "placeholder" | "printify" | "printful";
+  createdAt: string;
+}
+
+export interface AppSettings {
+  brand: { name: string; tagline: string; voice: string; website: string; supportEmail: string };
+  image: { variations: number; quality: "low" | "medium" | "high"; transparent: boolean; size: "1024x1536" | "1024x1024" | "1536x1024" };
+  defaultStyles: DesignStyle[];
+  defaultProducts: ProductType[];
+  defaultTemplateId: string;
+  templates: ListingTemplate[];
+  printProvider: "none" | "printify" | "printful" | "gelato";
+}
+
+/** Read-only integration status reported by the server. Never contains secrets. */
+export interface IntegrationStatus {
+  id: "openai" | "supabase" | "shopify" | "etsy" | "print";
+  name: string;
+  configured: boolean;
+  mode: "live" | "mock" | "not-connected";
+  detail: string;
+  envVars: string[];
+}
