@@ -92,7 +92,10 @@ export function createSupabaseRepository(sb: SupabaseClient, userId: string): Re
     },
     async saveImage(key, data, contentType) {
       const objectPath = `${userId}/${key}`;
-      check(await sb.storage.from(bucket).upload(objectPath, data, { contentType, upsert: true }));
+      // upsert must stay false: an upsert also requires SELECT + UPDATE policies on
+      // storage.objects. Keys are unique per design, so nothing is ever overwritten.
+      const up = await sb.storage.from(bucket).upload(objectPath, data, { contentType, upsert: false });
+      if (up.error) throw new Error(`Supabase Storage (bucket "${bucket}"): ${up.error.message}`);
       return sb.storage.from(bucket).getPublicUrl(objectPath).data.publicUrl;
     },
     async deleteImage(url) {
