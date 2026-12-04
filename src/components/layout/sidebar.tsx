@@ -20,6 +20,7 @@ export const NAV = [
 interface Props {
   aiMode: "live" | "mock";
   storage: "local" | "supabase";
+  demo?: boolean;
   userEmail?: string | null;
   signOut?: () => Promise<void>;
 }
@@ -62,7 +63,7 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-function Footer({ aiMode, storage, userEmail, signOut }: Props) {
+function Footer({ aiMode, storage, demo, userEmail, signOut }: Props) {
   return (
     <div className="space-y-3">
       <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 text-[11.5px] leading-relaxed text-zinc-400">
@@ -72,7 +73,7 @@ function Footer({ aiMode, storage, userEmail, signOut }: Props) {
         </div>
         <div className="mt-1 flex items-center justify-between">
           <span>Data</span>
-          <span className="font-medium text-zinc-200">{storage === "supabase" ? "Supabase" : "Local file"}</span>
+          <span className="font-medium text-zinc-200">{storage === "supabase" ? "Supabase" : demo ? <span className="text-amber-300">Temporary (demo)</span> : "Local file"}</span>
         </div>
       </div>
       {userEmail && (

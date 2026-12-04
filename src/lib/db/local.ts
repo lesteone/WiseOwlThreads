@@ -1,5 +1,6 @@
 import "server-only";
 import { promises as fs } from "fs";
+import os from "os";
 import path from "path";
 import { generateMockArtwork } from "../ai/mock-artwork";
 import { mockListing } from "../ai/mock-text";
@@ -13,7 +14,10 @@ import { byNewest, type Collection, type Repository } from "./repository";
  * Great for trying the app with zero setup. NOT suitable for serverless
  * production (Vercel's filesystem is ephemeral) — use Supabase there.
  */
-const DATA_DIR = path.join(process.cwd(), ".data");
+// On Vercel the project directory is read-only; only /tmp is writable, and it is
+// wiped whenever an instance is recycled. That's acceptable for a demo only.
+export const IS_EPHEMERAL = !!process.env.VERCEL;
+const DATA_DIR = IS_EPHEMERAL ? path.join(os.tmpdir(), "merchflow-data") : path.join(process.cwd(), ".data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
 export const IMAGE_DIR = path.join(DATA_DIR, "images");
 

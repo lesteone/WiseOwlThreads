@@ -13,7 +13,7 @@ export default async function StudioLayout({ children }: { children: React.React
   }
   return (
     <div className="min-h-screen">
-      <Sidebar aiMode={isOpenAIEnabled() ? "live" : "mock"} storage={isSupabaseEnabled() ? "supabase" : "local"} userEmail={email} signOut={email ? signOut : undefined} />
+      <Sidebar aiMode={isOpenAIEnabled() ? "live" : "mock"} storage={isSupabaseEnabled() ? "supabase" : "local"} demo={!isSupabaseEnabled() && !!process.env.VERCEL} userEmail={email} signOut={email ? signOut : undefined} />
       <main className="lg:pl-64">
         <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 md:py-10 lg:px-10">{children}</div>
       </main>

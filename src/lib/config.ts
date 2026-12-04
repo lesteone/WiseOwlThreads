@@ -52,7 +52,7 @@ export function getIntegrationStatuses(): IntegrationStatus[] {
       name: "Supabase",
       configured: sb,
       mode: sb ? "live" : "mock",
-      detail: sb ? "Auth, Postgres and Storage are active." : "Not configured — data is stored in the local .data/ folder.",
+      detail: sb ? "Auth, Postgres and Storage are active." : process.env.VERCEL ? "Not configured — DEMO MODE: data lives in temporary storage on Vercel and will reset. Configure Supabase for real use." : "Not configured — data is stored in the local .data/ folder.",
       envVars: ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_ARTWORK_BUCKET"],
     },
     {
