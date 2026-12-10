@@ -1,5 +1,5 @@
 "use client";
-import { CheckCircle2, Layers, Loader2, RefreshCw, Rocket, Send, Sparkles, Trash2, Wand2, XCircle } from "lucide-react";
+import { CheckCircle2, FolderOpen, Layers, Loader2, RefreshCw, Rocket, Send, Sparkles, Trash2, Wand2, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Artwork } from "@/components/ui/artwork";
@@ -8,6 +8,7 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { cn } from "@/components/ui/cn";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
+import { Modal } from "@/components/ui/modal";
 import { PageHeader } from "@/components/ui/page-header";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/client-api";
@@ -30,6 +31,8 @@ interface Item {
   productType: ProductType;
   /** Other products that re-use this artwork once it's approved (each becomes its own listing). */
   shareWith?: ProductType[];
+  /** Came from My Designs: removing it from the batch or approving never deletes library designs. */
+  imported?: boolean;
 }
 
 const STORAGE = "mf_batch_v1";
@@ -70,7 +73,7 @@ async function pool<T>(xs: T[], limit: number, fn: (x: T) => Promise<void>) {
   await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => { while (queue.length) await fn(queue.shift()!); }));
 }
 
-export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas: TrendIdea[]; aiLive: boolean; printify: { ready: boolean; templates: string[] } | null; defaultStyle: DesignStyle }) {
+export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library }: { ideas: TrendIdea[]; aiLive: boolean; printify: { ready: boolean; templates: string[] } | null; defaultStyle: DesignStyle; library: Design[] }) {
   const toast = useToast();
   const [items, setItems] = useState<Item[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -84,6 +87,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [custom, setCustom] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   const itemsRef = useRef(items);
   itemsRef.current = items;
   useWakeLock(!!busy);
@@ -197,9 +201,31 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
     toast(left ? `Designs ready for review. ${left} didn't finish; use "Retry" to try them again.` : "Designs ready for review", left ? "error" : "success");
   }
 
+  /** Adds designs from My Designs (variations of one idea are grouped so you pick one). */
+  function importDesigns(ds: Design[], also: ProductType[]) {
+    const byProject = new Map<string, Design[]>();
+    for (const d of ds) byProject.set(d.projectId, [...(byProject.get(d.projectId) ?? []), d]);
+    const add: Item[] = [...byProject.values()].map((group) => {
+      const d = group.find((x) => x.status === "approved") ?? group[0];
+      const own = d.brief.productType;
+      return {
+        key: crypto.randomUUID(), title: d.name.replace(/ · v\d+$/, ""), trendId: null, imported: true,
+        status: group.some((x) => x.status === "approved") ? "approved" : "review",
+        designs: group, designId: d.id, productType: own, brief: d.brief,
+        shareWith: also.filter((pt) => pt !== own && artworkShape(pt) === artworkShape(own)),
+      };
+    });
+    // Approved ones that should also go on other products: copy now.
+    setItems((xs) => [...xs, ...add]);
+    setImporting(false);
+    toast(`Added ${add.length} design${add.length === 1 ? "" : "s"}. Approve the ones waiting for review, then write listings.`);
+    const ready = add.filter((i) => i.status === "approved" && i.shareWith?.length);
+    if (ready.length) void (async () => { setBusy("approve"); for (const it of ready) await shareArtwork(it); setBusy(null); })();
+  }
+
   async function remove(it: Item) {
     setItems((xs) => xs.filter((x) => x.key !== it.key));
-    if (!it.listing) await Promise.all(it.designs.map((d) => api(`/api/designs/${d.id}`, { method: "DELETE" }).catch(() => undefined)));
+    if (!it.listing && !it.imported) await Promise.all(it.designs.map((d) => api(`/api/designs/${d.id}`, { method: "DELETE" }).catch(() => undefined)));
   }
 
   async function approveAll() {
@@ -210,7 +236,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
       try {
         await api(`/api/designs/${it.designId}`, { method: "PATCH", body: { status: "approved" } });
         // Discard the variations that weren't picked.
-        await Promise.all(it.designs.filter((d) => d.id !== it.designId).map((d) => api(`/api/designs/${d.id}`, { method: "DELETE" }).catch(() => undefined)));
+        if (!it.imported) await Promise.all(it.designs.filter((d) => d.id !== it.designId).map((d) => api(`/api/designs/${d.id}`, { method: "DELETE" }).catch(() => undefined)));
         patch(it.key, { status: "approved", designs: it.designs.filter((d) => d.id === it.designId) });
         await shareArtwork({ ...it, status: "approved" });
       } catch (e) {
@@ -244,7 +270,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
   async function writeListings() {
     const list = itemsRef.current.filter((i) => i.status === "approved");
     setBusy("listings");
-    await pool(list, 2, async (it) => {
+    await pool(list, 3, async (it) => {
       patch(it.key, { status: "writing", error: undefined });
       try {
         const listing = await api<Listing>("/api/listings/generate", { body: { designId: it.designId } });
@@ -305,7 +331,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
         eyebrow="Create"
         title="Batch Builder"
         description={`Turn a theme or a set of ideas into finished listings for several products in one pass: designs → your approval → listing copy → your review → unpublished Printify products. Publishing stays a separate, confirmed step in the Launch Center.`}
-        actions={items.length > 0 && <Button variant="ghost" disabled={!!busy} onClick={() => { if (confirm("Start a new batch? Designs and listings already created stay in My Designs and the Launch Center.")) setItems([]); }}>Start new batch</Button>}
+        actions={items.length > 0 && <><Button variant="secondary" disabled={!!busy} onClick={() => setImporting(true)}><FolderOpen className="size-4" />Add existing designs</Button><Button variant="ghost" disabled={!!busy} onClick={() => { if (confirm("Start a new batch? Designs and listings already created stay in My Designs and the Launch Center.")) setItems([]); }}>Start new batch</Button></>}
       />
 
       {items.length === 0 ? (
@@ -343,6 +369,13 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
               </Field>
             </div>
           </Card>
+          <div className="space-y-5">
+          {library.length > 0 && (
+            <Card className="flex flex-col gap-3 p-5 text-sm">
+              <div><p className="font-medium">Already have designs?</p><p className="text-zinc-500">{library.length} design{library.length === 1 ? "" : "s"} in My Designs {library.length === 1 ? "has" : "have"} no listing yet. Bring them in to approve and list them in bulk.</p></div>
+              <Button variant="secondary" onClick={() => setImporting(true)}><FolderOpen className="size-4" />Add existing designs</Button>
+            </Card>
+          )}
           <Card className="h-fit">
             <CardHeader title="2. Products" description="Each design becomes a separate listing for every product you pick." />
             <div className="space-y-4 p-5 pt-0">
@@ -381,6 +414,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
               <Button className="w-full" disabled={!total || !chosen.length} onClick={start}><Wand2 className="size-4" />Create {total ? total * groups.length : ""} designs</Button>
             </div>
           </Card>
+          </div>
         </div>
       ) : (
         <>
@@ -445,7 +479,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
                   )}
                   <div className="mt-auto flex flex-wrap gap-1 pt-2">
                     {(it.status === "review" || it.status === "error") && !it.listing && (
-                      <Button size="sm" variant="secondary" disabled={!!busy && busy !== "designs"} onClick={async () => { await Promise.all(it.designs.map((d) => api(`/api/designs/${d.id}`, { method: "DELETE" }).catch(() => undefined))); patch(it.key, { designs: [], designId: undefined }); void runDesigns([it]); }}><RefreshCw className="size-3.5" />Regenerate</Button>
+                      !it.imported && <Button size="sm" variant="secondary" disabled={!!busy && busy !== "designs"} onClick={async () => { await Promise.all(it.designs.map((d) => api(`/api/designs/${d.id}`, { method: "DELETE" }).catch(() => undefined))); patch(it.key, { designs: [], designId: undefined }); void runDesigns([it]); }}><RefreshCw className="size-3.5" />Regenerate</Button>
                     )}
                     {it.status === "listed" && <Button size="sm" variant="secondary" onClick={() => markReviewed([it])}>Mark reviewed</Button>}
                     {["approved", "listed", "reviewed", "sent"].includes(it.status) && !!it.shareWith?.length && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => shareArtwork(it)}><RefreshCw className="size-3.5" />Retry copies</Button>}
@@ -458,7 +492,73 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
           </div>
         </>
       )}
+      {importing && (
+        <ImportModal
+          library={library.filter((d) => !items.some((i) => i.designs.some((x) => x.id === d.id)))}
+          productTypes={productTypes}
+          onToggleType={toggleType}
+          onClose={() => setImporting(false)}
+          onAdd={importDesigns}
+        />
+      )}
     </>
+  );
+}
+
+const STATUS_LABEL: Record<string, string> = { draft: "Draft", saved: "Saved", approved: "Approved" };
+
+function ImportModal({ library, productTypes, onToggleType, onClose, onAdd }: { library: Design[]; productTypes: ProductType[]; onToggleType: (pt: ProductType) => void; onClose: () => void; onAdd: (ds: Design[], also: ProductType[]) => void }) {
+  const [filter, setFilter] = useState<string>("all");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const shown = library.filter((d) => filter === "all" || d.status === filter);
+  const statuses = ["all", ...Array.from(new Set(library.map((d) => d.status)))];
+  const allShown = shown.length > 0 && shown.every((d) => picked.has(d.id));
+  const ideas = new Set(library.filter((d) => picked.has(d.id)).map((d) => d.projectId)).size;
+  return (
+    <Modal
+      open
+      wide
+      onClose={onClose}
+      title="Add existing designs"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button disabled={!picked.size} onClick={() => onAdd(library.filter((d) => picked.has(d.id)), productTypes)}>Add {ideas || ""} to batch</Button>
+        </>
+      }
+    >
+      <div className="space-y-4 p-5">
+        {library.length === 0 ? (
+          <p className="text-sm text-zinc-500">Every design in My Designs already has a listing or is in this batch.</p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-1 rounded-xl bg-zinc-100 p-1 text-xs">
+                {statuses.map((st) => <button key={st} onClick={() => setFilter(st)} className={cn("rounded-lg px-3 py-1.5", filter === st ? "bg-white font-medium shadow-sm" : "text-zinc-500")}>{st === "all" ? "All" : STATUS_LABEL[st] ?? st} <span className="text-zinc-400">{st === "all" ? library.length : library.filter((d) => d.status === st).length}</span></button>)}
+              </div>
+              <button className="text-xs font-medium text-brand-600" onClick={() => setPicked((s) => { const n = new Set(s); for (const d of shown) { if (allShown) n.delete(d.id); else n.add(d.id); } return n; })}>{allShown ? "Clear" : "Select all"} {filter === "all" ? "" : (STATUS_LABEL[filter] ?? filter).toLowerCase()}</button>
+            </div>
+            <div className="grid max-h-[46vh] grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-5 lg:grid-cols-6">
+              {shown.map((d) => (
+                <button key={d.id} onClick={() => setPicked((s) => { const n = new Set(s); if (n.has(d.id)) n.delete(d.id); else n.add(d.id); return n; })} className={cn("relative overflow-hidden rounded-xl border-2 bg-[conic-gradient(#f4f4f5_25%,#fff_0_50%,#f4f4f5_0_75%,#fff_0)] bg-[length:12px_12px] text-left", picked.has(d.id) ? "border-brand-500" : "border-transparent")}>
+                  <Artwork src={d.imageUrl} alt={d.name} className="aspect-square w-full object-contain" />
+                  <span className="block truncate bg-white/90 px-1.5 py-1 text-[10px]">{d.name}</span>
+                  <span className="absolute left-1 top-1 rounded bg-white/90 px-1 text-[9px] text-zinc-600">{labelFor(PRODUCT_TYPES, d.brief.productType)}</span>
+                  {picked.has(d.id) && <CheckCircle2 className="absolute right-1 top-1 size-4 rounded-full bg-white text-brand-600" />}
+                </button>
+              ))}
+            </div>
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-zinc-700">Also put each design on (optional)</p>
+              <div className="flex flex-wrap gap-1.5">
+                {PRODUCT_TYPES.map((p) => <button key={p.id} type="button" onClick={() => onToggleType(p.id)} className={cn("rounded-lg border px-2.5 py-1 text-xs", productTypes.includes(p.id) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-zinc-200 text-zinc-600")}>{p.label}</button>)}
+              </div>
+              <p className="mt-1.5 text-[11px] text-zinc-500">Each design is listed for its own product, plus any picked product with the same artwork shape (e.g. tumbler art also on mugs; tee art also on tank tops). Variations of the same idea are grouped: you pick one. Nothing is deleted from My Designs.</p>
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }
 
