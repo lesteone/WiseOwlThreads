@@ -4,7 +4,7 @@ import { getRepository } from "@/lib/db";
 import { generateDesigns } from "@/lib/services/designs";
 import { BriefSchema } from "@/lib/validation";
 
-export const maxDuration = 120; // image generation can take a while (Vercel)
+export const maxDuration = 300; // high-quality image generation can take a couple of minutes (Vercel)
 
 const Body = z.object({
   brief: BriefSchema,

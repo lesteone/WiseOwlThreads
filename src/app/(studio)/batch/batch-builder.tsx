@@ -44,6 +44,26 @@ const SHAPE_LABEL: Record<ArtworkShape, string> = { wide: "wide", tall: "upright
 const APPAREL_PLACEMENTS: { id: PrintPlacement; label: string }[] = [{ id: "front-center", label: "Front center" }, { id: "left-chest", label: "Left chest" }, { id: "full-back", label: "Full back" }];
 const STORAGE_LEGACY_TYPE = "tumbler" as ProductType;
 
+/** Safari says "Load failed", Chrome "Failed to fetch": the request was cut off (screen locked, app switched, network blip). */
+const isDropped = (e: unknown) => e instanceof TypeError || /load failed|failed to fetch|networkerror|network connection was lost/i.test((e as Error)?.message ?? "");
+const DROPPED = "Connection lost before this finished (screen locked or app switched?). Tap the button again to continue.";
+const projectIdFor = (key: string) => `prj_b${key.toLowerCase()}`;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Keeps the screen on while a long batch step runs (iOS cuts requests when it locks). */
+function useWakeLock(active: boolean) {
+  useEffect(() => {
+    if (!active || typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
+    let lock: { release: () => Promise<void> } | null = null;
+    let cancelled = false;
+    const take = () => (navigator as unknown as { wakeLock: { request: (t: "screen") => Promise<{ release: () => Promise<void> }> } }).wakeLock.request("screen").then((l) => { if (cancelled) void l.release(); else lock = l; }).catch(() => undefined);
+    void take();
+    const again = () => { if (document.visibilityState === "visible") void take(); };
+    document.addEventListener("visibilitychange", again);
+    return () => { cancelled = true; document.removeEventListener("visibilitychange", again); void lock?.release().catch(() => undefined); };
+  }, [active]);
+}
+
 /** Runs `fn` over items with limited concurrency. */
 async function pool<T>(xs: T[], limit: number, fn: (x: T) => Promise<void>) {
   const queue = [...xs];
@@ -66,6 +86,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
   const [busy, setBusy] = useState<string | null>(null);
   const itemsRef = useRef(items);
   itemsRef.current = items;
+  useWakeLock(!!busy);
 
   // Survive a page refresh mid-batch.
   useEffect(() => {
@@ -79,6 +100,9 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
         }));
       }
       if (saved?.productTypes?.length) setProductTypes(saved.productTypes);
+      // Designs that were still generating when the page closed may have finished on the server.
+      const pending = (saved?.items ?? []).filter((i: Item) => !i.designs?.length && ["designing", "queued", "error"].includes(i.status));
+      if (pending.length) void Promise.all(pending.map((i: Item) => recover(i)));
     } catch {}
     setLoaded(true);
   }, []);
@@ -130,19 +154,47 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
     void runDesigns(next);
   }
 
+  /** Looks for designs the server saved for this item (e.g. after a dropped connection). */
+  async function findSaved(it: Item): Promise<Design[]> {
+    try {
+      return await api<Design[]>(`/api/designs?projectId=${encodeURIComponent(projectIdFor(it.key))}`);
+    } catch {
+      return [];
+    }
+  }
+  async function recover(it: Item) {
+    const found = await findSaved(it);
+    if (found.length) patch(it.key, { status: "review", designs: found, designId: found[0].id, error: undefined });
+    else if (it.status === "designing") patch(it.key, { status: "queued" });
+  }
+
+  async function generateOne(it: Item) {
+    patch(it.key, { status: "designing", error: undefined });
+    const body = { brief: it.brief, count: variations, name: it.title.slice(0, 80), trendId: it.trendId ?? null, projectId: projectIdFor(it.key) };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await api<{ designs: Design[] }>("/api/designs/generate", { body });
+        patch(it.key, { status: "review", designs: r.designs, designId: r.designs[0]?.id });
+        return;
+      } catch (e) {
+        if (!isDropped(e)) { patch(it.key, { status: "error", error: (e as Error).message }); return; }
+        // The server usually keeps going after the connection drops: wait for its result before retrying.
+        for (let waited = 0; waited < 150_000; waited += 10_000) {
+          await sleep(10_000);
+          const found = await findSaved(it);
+          if (found.length) { patch(it.key, { status: "review", designs: found, designId: found[0].id }); return; }
+        }
+      }
+    }
+    patch(it.key, { status: "error", error: DROPPED });
+  }
+
   async function runDesigns(list: Item[]) {
     setBusy("designs");
-    await pool(list, 2, async (it) => {
-      patch(it.key, { status: "designing", error: undefined });
-      try {
-        const r = await api<{ designs: Design[] }>("/api/designs/generate", { body: { brief: it.brief, count: variations, name: it.title.slice(0, 80), trendId: it.trendId ?? null } });
-        patch(it.key, { status: "review", designs: r.designs, designId: r.designs[0]?.id });
-      } catch (e) {
-        patch(it.key, { status: "error", error: (e as Error).message });
-      }
-    });
+    await pool(list, 2, generateOne);
     setBusy(null);
-    toast("Designs ready for review");
+    const left = itemsRef.current.filter((i) => i.status === "error").length;
+    toast(left ? `Designs ready for review. ${left} didn't finish; use "Retry" to try them again.` : "Designs ready for review", left ? "error" : "success");
   }
 
   async function remove(it: Item) {
@@ -162,7 +214,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
         patch(it.key, { status: "approved", designs: it.designs.filter((d) => d.id === it.designId) });
         await shareArtwork({ ...it, status: "approved" });
       } catch (e) {
-        patch(it.key, { status: "error", error: (e as Error).message });
+        patch(it.key, { status: "error", error: isDropped(e) ? DROPPED : (e as Error).message });
       }
     });
     setBusy(null);
@@ -198,7 +250,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
         const listing = await api<Listing>("/api/listings/generate", { body: { designId: it.designId } });
         patch(it.key, { status: "listed", listing });
       } catch (e) {
-        patch(it.key, { status: "approved", error: (e as Error).message });
+        patch(it.key, { status: "approved", error: isDropped(e) ? DROPPED : (e as Error).message });
       }
     });
     setBusy(null);
@@ -213,7 +265,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
         const listing = await api<Listing>(`/api/listings/${l.id}`, { method: "PATCH", body: { etsyTitle: l.etsyTitle, etsyTags: l.etsyTags, status: "reviewed" } });
         patch(it.key, { status: "reviewed", listing, error: undefined });
       } catch (e) {
-        patch(it.key, { error: (e as Error).message });
+        patch(it.key, { error: isDropped(e) ? DROPPED : (e as Error).message });
       }
     });
     setBusy(null);
@@ -228,7 +280,10 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
         await api("/api/integrations/printify/products", { body: { designId: it.designId, productType: it.productType } });
         patch(it.key, { status: "sent" });
       } catch (e) {
-        patch(it.key, { status: "reviewed", error: (e as Error).message });
+        const msg = (e as Error).message;
+        // A retry after a dropped connection: the product was in fact created.
+        if (/already exists/i.test(msg)) patch(it.key, { status: "sent", error: undefined });
+        else patch(it.key, { status: "reviewed", error: isDropped(e) ? DROPPED : msg });
       }
     });
     setBusy(null);
@@ -340,6 +395,9 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
               {count("error") > 0 && <span className="text-red-600">{count("error")} failed</span>}
             </div>
             <div className="flex flex-wrap gap-2">
+              {!busy && items.some((i) => !i.designs.length && (i.status === "queued" || i.status === "error")) && (
+                <Button size="sm" variant="secondary" onClick={() => runDesigns(itemsRef.current.filter((i) => !i.designs.length && (i.status === "queued" || i.status === "error")))}><RefreshCw className="size-4" />Retry {items.filter((i) => !i.designs.length && (i.status === "queued" || i.status === "error")).length} unfinished designs</Button>
+              )}
               {count("review") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "approve"} onClick={approveAll}><CheckCircle2 className="size-4" />Approve {count("review")} designs</Button>}
               {count("approved") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "listings"} onClick={writeListings}><Sparkles className="size-4" />Write {count("approved")} listings</Button>}
               {count("listed") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "review"} onClick={() => markReviewed(itemsRef.current.filter((i) => i.status === "listed"))}><CheckCircle2 className="size-4" />I&apos;ve read them: mark {count("listed")} reviewed</Button>}
@@ -347,6 +405,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
               {count("sent") > 0 && <Link href="/launch" className={buttonClass("dark", "sm")}><Rocket className="size-4" />Publish in Launch Center</Link>}
             </div>
           </Card>
+          {busy === "designs" && <p className="mb-3 rounded-xl bg-blue-50 p-3 text-xs text-blue-800">Each design takes about a minute. Keep this page open and your screen on until they finish. If the connection drops, MerchFlow picks up the finished designs and retries the rest.</p>}
           {count("review") > 0 && <p className="mb-3 text-xs text-zinc-500">Pick the best variation for each, remove the ones you don&apos;t want or regenerate them, then approve. Only approved designs get listings. Approving also copies the art to the other products listed on its card.</p>}
           {printify && missingTemplates.length > 0 && count("reviewed") > 0 && <p className="mb-3 rounded-xl bg-amber-50 p-3 text-xs text-amber-800">Choose a Printify template for {missingTemplates.map((pt) => labelFor(PRODUCT_TYPES, pt).toLowerCase()).join(", ")} in <Link href="/settings" className="underline">Settings → Integrations</Link> to send those.</p>}
 

@@ -28,6 +28,9 @@ export async function generateDesigns(
   const name = input.name?.trim() || brief.text?.trim() || brief.concept.slice(0, 48);
   if (projectId && (await repo.projects.get(projectId))) {
     await repo.projects.update(projectId, { brief, updatedAt: now });
+  } else if (projectId && /^prj_b[a-z0-9-]{16,64}$/.test(projectId)) {
+    // Client-chosen id (Batch Builder), so it can find the result if the connection drops.
+    await repo.projects.insert({ id: projectId, name, trendId: input.trendId ?? null, brief, createdAt: now, updatedAt: now });
   } else {
     projectId = (await repo.projects.insert({ id: uid("prj"), name, trendId: input.trendId ?? null, brief, createdAt: now, updatedAt: now })).id;
   }
