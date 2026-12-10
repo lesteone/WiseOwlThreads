@@ -11,9 +11,11 @@ export default async function BatchPage() {
   const [trends, settings, designs, listings] = await Promise.all([repo.trends.list(), repo.settings.get(), repo.designs.list(), repo.listings.list()]);
   const listed = new Set(listings.map((l) => l.designId));
   // Designs that still need a listing (newest first).
+  // Designs that still need a listing, plus listed ones (which can be remade as fresh listings), newest first.
   const library = designs
-    .filter((d) => !listed.has(d.id) && ["draft", "saved", "approved"].includes(d.status))
+    .filter((d) => ["draft", "saved", "approved"].includes(d.status))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const listedIds = library.filter((d) => listed.has(d.id)).map((d) => d.id);
   const rank = { now: 0, soon: 1, off: 2 } as const;
   const ideas = trends
     .filter((t) => seasonStatus(t.season as Season).status !== "off")
@@ -26,6 +28,7 @@ export default async function BatchPage() {
       printify={printifyLive ? { ready: !!settings.printify?.shopId, templates: Object.keys(settings.printify?.templates ?? {}) } : null}
       defaultStyle={settings.defaultStyles[0] ?? "typography"}
       library={library}
+      listedIds={listedIds}
     />
   );
 }

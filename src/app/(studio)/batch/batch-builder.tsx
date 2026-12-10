@@ -73,7 +73,9 @@ async function pool<T>(xs: T[], limit: number, fn: (x: T) => Promise<void>) {
   await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => { while (queue.length) await fn(queue.shift()!); }));
 }
 
-export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library }: { ideas: TrendIdea[]; aiLive: boolean; printify: { ready: boolean; templates: string[] } | null; defaultStyle: DesignStyle; library: Design[] }) {
+export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, listedIds = [] }: { ideas: TrendIdea[]; aiLive: boolean; printify: { ready: boolean; templates: string[] } | null; defaultStyle: DesignStyle; library: Design[]; listedIds?: string[] }) {
+  const listed = useMemo(() => new Set(listedIds), [listedIds]);
+  const unlisted = library.filter((d) => !listed.has(d.id));
   const toast = useToast();
   const [items, setItems] = useState<Item[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -202,7 +204,11 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library }:
   }
 
   /** Adds designs from My Designs (variations of one idea are grouped so you pick one). */
-  function importDesigns(ds: Design[], also: ProductType[]) {
+  function importDesigns(all: Design[], also: ProductType[]) {
+    const remakes = all.filter((d) => listed.has(d.id));
+    if (remakes.length) void remake(remakes, also);
+    const ds = all.filter((d) => !listed.has(d.id));
+    if (!ds.length) { setImporting(false); return; }
     const byProject = new Map<string, Design[]>();
     for (const d of ds) byProject.set(d.projectId, [...(byProject.get(d.projectId) ?? []), d]);
     const add: Item[] = [...byProject.values()].map((group) => {
@@ -221,6 +227,34 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library }:
     toast(`Added ${add.length} design${add.length === 1 ? "" : "s"}. Approve the ones waiting for review, then write listings.`);
     const ready = add.filter((i) => i.status === "approved" && i.shareWith?.length);
     if (ready.length) void (async () => { setBusy("approve"); for (const it of ready) await shareArtwork(it); setBusy(null); })();
+  }
+
+  /**
+   * Fresh listings from designs that already have one (e.g. to replace products):
+   * copies the artwork to each picked product of the same shape (or its own
+   * product if none is picked). The original design and listing stay as they are.
+   */
+  async function remake(ds: Design[], also: ProductType[]) {
+    setImporting(false);
+    setBusy("approve");
+    let made = 0;
+    const failed: string[] = [];
+    for (const d of ds) {
+      const own = d.brief.productType;
+      const targets = also.filter((pt) => artworkShape(pt) === artworkShape(own));
+      for (const pt of targets.length ? targets : [own]) {
+        try {
+          if (d.status !== "approved") await api(`/api/designs/${d.id}`, { method: "PATCH", body: { status: "approved" } });
+          const copy = await api<Design>(`/api/designs/${d.id}/copy`, { body: { productType: pt, placement: placementFor(pt) } });
+          setItems((xs) => [...xs, { key: crypto.randomUUID(), title: d.name.replace(/ · .*$/, ""), trendId: null, status: "approved", designs: [copy], designId: copy.id, productType: pt, brief: copy.brief }]);
+          made++;
+        } catch (e) {
+          failed.push(`${d.name}: ${isDropped(e) ? "connection lost" : (e as Error).message}`);
+        }
+      }
+    }
+    setBusy(null);
+    toast(failed.length ? `Remade ${made}; ${failed.length} failed (${failed[0]})` : `Remade ${made} design${made === 1 ? "" : "s"} as new listings. Next: Write listings.`, failed.length ? "error" : "success");
   }
 
   async function remove(it: Item) {
@@ -372,7 +406,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library }:
           <div className="space-y-5">
           {library.length > 0 && (
             <Card className="flex flex-col gap-3 p-5 text-sm">
-              <div><p className="font-medium">Already have designs?</p><p className="text-zinc-500">{library.length} design{library.length === 1 ? "" : "s"} in My Designs {library.length === 1 ? "has" : "have"} no listing yet. Bring them in to approve and list them in bulk.</p></div>
+              <div><p className="font-medium">Already have designs?</p><p className="text-zinc-500">{unlisted.length ? `${unlisted.length} design${unlisted.length === 1 ? "" : "s"} in My Designs ${unlisted.length === 1 ? "has" : "have"} no listing yet. ` : ""}Bring designs in to list them in bulk, or remake listed ones as fresh products.</p></div>
               <Button variant="secondary" onClick={() => setImporting(true)}><FolderOpen className="size-4" />Add existing designs</Button>
             </Card>
           )}
@@ -495,6 +529,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library }:
       {importing && (
         <ImportModal
           library={library.filter((d) => !items.some((i) => i.designs.some((x) => x.id === d.id)))}
+          listed={listed}
           productTypes={productTypes}
           onToggleType={toggleType}
           onClose={() => setImporting(false)}
@@ -507,11 +542,16 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library }:
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", saved: "Saved", approved: "Approved" };
 
-function ImportModal({ library, productTypes, onToggleType, onClose, onAdd }: { library: Design[]; productTypes: ProductType[]; onToggleType: (pt: ProductType) => void; onClose: () => void; onAdd: (ds: Design[], also: ProductType[]) => void }) {
+function ImportModal({ library: everything, listed, productTypes, onToggleType, onClose, onAdd }: { library: Design[]; listed: Set<string>; productTypes: ProductType[]; onToggleType: (pt: ProductType) => void; onClose: () => void; onAdd: (ds: Design[], also: ProductType[]) => void }) {
   const [filter, setFilter] = useState<string>("all");
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const shown = library.filter((d) => filter === "all" || d.status === filter);
+  const [showListed, setShowListed] = useState(false);
+  const [search, setSearch] = useState("");
+  const library = everything.filter((d) => showListed || !listed.has(d.id));
+  const term = search.trim().toLowerCase();
+  const shown = library.filter((d) => (filter === "all" || d.status === filter) && (!term || d.name.toLowerCase().includes(term) || labelFor(PRODUCT_TYPES, d.brief.productType).toLowerCase().includes(term)));
   const statuses = ["all", ...Array.from(new Set(library.map((d) => d.status)))];
+  const remaking = everything.filter((d) => picked.has(d.id) && listed.has(d.id)).length;
   const allShown = shown.length > 0 && shown.every((d) => picked.has(d.id));
   const ideas = new Set(library.filter((d) => picked.has(d.id)).map((d) => d.projectId)).size;
   return (
@@ -528,8 +568,12 @@ function ImportModal({ library, productTypes, onToggleType, onClose, onAdd }: { 
       }
     >
       <div className="space-y-4 p-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search designs or product, e.g. tote" aria-label="Search designs" className="h-9 w-64 rounded-xl border border-zinc-200 bg-white px-3 text-sm" />
+          <label className="flex items-center gap-2 text-xs text-zinc-600"><input type="checkbox" className="accent-brand-600" checked={showListed} onChange={(e) => setShowListed(e.target.checked)} />Include designs that already have a listing (to remake them as new products)</label>
+        </div>
         {library.length === 0 ? (
-          <p className="text-sm text-zinc-500">Every design in My Designs already has a listing or is in this batch.</p>
+          <p className="text-sm text-zinc-500">Every design in My Designs already has a listing or is in this batch. Tick the box above to remake listed ones.</p>
         ) : (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -543,7 +587,7 @@ function ImportModal({ library, productTypes, onToggleType, onClose, onAdd }: { 
                 <button key={d.id} onClick={() => setPicked((s) => { const n = new Set(s); if (n.has(d.id)) n.delete(d.id); else n.add(d.id); return n; })} className={cn("relative overflow-hidden rounded-xl border-2 bg-[conic-gradient(#f4f4f5_25%,#fff_0_50%,#f4f4f5_0_75%,#fff_0)] bg-[length:12px_12px] text-left", picked.has(d.id) ? "border-brand-500" : "border-transparent")}>
                   <Artwork src={d.imageUrl} alt={d.name} className="aspect-square w-full object-contain" />
                   <span className="block truncate bg-white/90 px-1.5 py-1 text-[10px]">{d.name}</span>
-                  <span className="absolute left-1 top-1 rounded bg-white/90 px-1 text-[9px] text-zinc-600">{labelFor(PRODUCT_TYPES, d.brief.productType)}</span>
+                  <span className="absolute left-1 top-1 rounded bg-white/90 px-1 text-[9px] text-zinc-600">{labelFor(PRODUCT_TYPES, d.brief.productType)}{listed.has(d.id) ? " · listed" : ""}</span>
                   {picked.has(d.id) && <CheckCircle2 className="absolute right-1 top-1 size-4 rounded-full bg-white text-brand-600" />}
                 </button>
               ))}
@@ -553,6 +597,7 @@ function ImportModal({ library, productTypes, onToggleType, onClose, onAdd }: { 
               <div className="flex flex-wrap gap-1.5">
                 {PRODUCT_TYPES.map((p) => <button key={p.id} type="button" onClick={() => onToggleType(p.id)} className={cn("rounded-lg border px-2.5 py-1 text-xs", productTypes.includes(p.id) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-zinc-200 text-zinc-600")}>{p.label}</button>)}
               </div>
+              {remaking > 0 && <p className="mt-1.5 rounded-lg bg-blue-50 p-2 text-[11px] text-blue-800">{remaking} already-listed design{remaking === 1 ? "" : "s"} will be remade: a fresh copy for each picked product of the same shape (or its own product if none is picked), each with a new listing and Printify product. The old listing isn&apos;t changed.</p>}
               <p className="mt-1.5 text-[11px] text-zinc-500">Each design is listed for its own product, plus any picked product with the same artwork shape (e.g. tumbler art also on mugs; tee art also on tank tops). Variations of the same idea are grouped: you pick one. Nothing is deleted from My Designs.</p>
             </div>
           </>

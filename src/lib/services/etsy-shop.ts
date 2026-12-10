@@ -3,10 +3,13 @@ import { config, isEtsyMarketEnabled, isPrintifyEnabled } from "../config";
 import { decrypt, encrypt } from "../crypto";
 import type { Repository } from "../db";
 import { EtsyApiError } from "../integrations/etsy-market";
-import { listProducts, listShops } from "../integrations/printify";
+import { deleteProduct, getBlueprint, listProducts, listShops } from "../integrations/printify";
 import {
   attachImages,
+  createSection,
   deactivateListing,
+  getSections,
+  setListingSection,
   getActiveListings,
   getReceipts,
   getShop,
@@ -104,6 +107,44 @@ export interface ShopListingRow {
   sales: number | null;
   /** Whether a product in your Printify shop is linked to this listing; null when Printify isn't set up. */
   printify: "linked" | "not_linked" | null;
+  /** Shop section the listing is filed in (null = none). */
+  sectionId: number | null;
+  /** Shop section this listing belongs in, worked out from its Printify blank or title. */
+  suggestedSection: string;
+}
+
+/**
+ * Shop sections by product type, most specific first. Matched against the
+ * Printify blank's name when the listing is linked, otherwise its title.
+ */
+const SECTION_RULES: [string, RegExp][] = [
+  ["Water Bottles", /water bottle|\bbottle\b/i],
+  ["Tumblers", /tumbler/i],
+  ["Mugs", /\bmugs?\b/i],
+  ["Can Coolers", /can cooler|koozie|beverage holder|drink holder|stubby/i],
+  ["Phone Cases", /phone case|\bcases?\b.*phone|iphone|samsung/i],
+  ["Mouse Pads & Desk Mats", /mouse ?pad|desk mat|mousepad/i],
+  ["Puzzles", /puzzle/i],
+  ["Tote Bags", /tote/i],
+  ["Accessory Pouches", /pouch/i],
+  ["Stickers", /sticker/i],
+  ["Hats", /\bhat\b|\bcap\b|beanie|snapback|trucker/i],
+  ["Tank Tops", /tank top|\btank\b/i],
+  ["Long Sleeve Tees", /long ?sleeve/i],
+  ["Hoodies & Sweatshirts", /hoodie|hooded|sweatshirt|crewneck/i],
+  ["T-Shirts", /t-?shirt|\btee\b|\bshirt\b/i],
+  ["Socks", /socks?\b/i],
+  ["Posters & Wall Art", /poster|canvas|wall art/i],
+  ["Pillows & Blankets", /pillow|blanket/i],
+  ["Coasters & Magnets", /coaster|magnet|keychain/i],
+];
+export function sectionFor(...texts: (string | null | undefined)[]): string {
+  for (const t of texts) {
+    if (!t) continue;
+    const hit = SECTION_RULES.find(([, re]) => re.test(t));
+    if (hit) return hit[0];
+  }
+  return "Other";
 }
 
 export interface ShopSales {
@@ -123,7 +164,8 @@ export interface ShopSales {
 export interface ShopDashboard {
   shop: { id: number; name: string; url: string; icon: string | null; currency: string; activeListings: number; favorites: number; totalSold: number; reviewAverage: number | null; reviewCount: number | null; onVacation: boolean };
   listings: ShopListingRow[];
-  connection: { connected: boolean; connectedAt?: string; needsReconnect?: boolean; canEdit?: boolean };
+  connection: { connected: boolean; connectedAt?: string; needsReconnect?: boolean; canEdit?: boolean; canOrganize?: boolean };
+  sections: { id: number; title: string; count: number }[];
   sales: ShopSales | null;
   fetchedAt: string;
 }
@@ -184,11 +226,14 @@ export function summariseReceipts(receipts: EtsyReceipt[], now = Date.now(), win
   };
 }
 
-function toRow(l: EtsyShopListing, sold: { units: number; sales: number } | null | undefined, linked: Set<string> | null): ShopListingRow {
+/** Etsy returns titles HTML-encoded ("Slidin&#39;"). */
+const decodeEntities = (t: string) => t.replace(/&#39;|&#039;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+
+function toRow(l: EtsyShopListing, sold: { units: number; sales: number } | null | undefined, linked: Map<string, PrintifyLink> | null): ShopListingRow {
   const img = [...(l.images ?? [])].sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))[0];
   return {
     id: l.listing_id,
-    title: l.title,
+    title: decodeEntities(l.title),
     url: l.url,
     image: img?.url_570xN ?? img?.url_170x135 ?? null,
     state: l.state,
@@ -203,19 +248,29 @@ function toRow(l: EtsyShopListing, sold: { units: number; sales: number } | null
     unitsSold: sold === null ? null : (sold?.units ?? 0),
     sales: sold === null ? null : round2(sold?.sales ?? 0),
     printify: linked ? (linked.has(String(l.listing_id)) ? "linked" : "not_linked") : null,
+    sectionId: l.shop_section_id ?? null,
+    suggestedSection: sectionFor(linked?.get(String(l.listing_id))?.blank, decodeEntities(l.title)),
   };
 }
 
 export class ShopNotConfiguredError extends Error {}
 
-/** Etsy listing ids that a Printify product (in any Etsy-connected Printify shop) is linked to. */
-async function printifyLinkedListingIds(): Promise<Set<string> | null> {
+type PrintifyLink = { shopId: number; productId: string; blank: string | null };
+const blankNames = new Map<number, string>();
+
+/** Etsy listing id → the Printify product linked to it (in any Etsy-connected Printify shop), with its blank's name. */
+async function printifyLinks(): Promise<Map<string, PrintifyLink> | null> {
   if (!isPrintifyEnabled()) return null;
   try {
     const shops = (await listShops()).filter((s) => s.sales_channel === "etsy");
-    const ids = new Set<string>();
-    for (const s of shops) for (const p of await listProducts(s.id)) if (p.external?.id) ids.add(String(p.external.id));
-    return ids;
+    const links = new Map<string, PrintifyLink>();
+    for (const s of shops) {
+      const products = (await listProducts(s.id)).filter((p) => p.external?.id);
+      const missing = [...new Set(products.map((p) => p.blueprint_id))].filter((id) => !blankNames.has(id));
+      await Promise.all(missing.map((id) => getBlueprint(id).then((b) => blankNames.set(id, b.title)).catch(() => undefined)));
+      for (const p of products) links.set(String(p.external!.id), { shopId: s.id, productId: p.id, blank: blankNames.get(p.blueprint_id) ?? null });
+    }
+    return links;
   } catch (e) {
     console.error("Printify link check failed", e);
     return null; // don't guess: show no Printify column rather than a wrong one
@@ -223,22 +278,29 @@ async function printifyLinkedListingIds(): Promise<Set<string> | null> {
 }
 
 export const canEditListings = (conn: EtsyConnection | null) => !!conn?.scopes.includes("listings_w");
+export const canOrganize = (conn: EtsyConnection | null) => canEditListings(conn) && !!conn?.scopes.includes("shops_w");
 
 /**
  * Deactivates the given ACTIVE listings of the connected shop. Only called from
  * an explicit, confirmed user action. Returns per-listing results.
  */
-export async function deactivateShopListings(repo: Repository, listingIds: number[]) {
+export async function deactivateShopListings(repo: Repository, listingIds: number[], deletePrintify = false) {
   const conn = await getEtsyConnection(repo);
   if (!conn) throw new EtsyApiError("Connect your Etsy shop first.", 401);
   if (!canEditListings(conn)) throw new EtsyApiError("Reconnect Etsy to allow MerchFlow to deactivate listings.", 403);
   const active = new Set((await getShopListings(conn.shopId, conn.accessToken, ["active"])).map((l) => l.listing_id));
-  const results: { id: number; ok: boolean; error?: string }[] = [];
+  const links = deletePrintify ? await printifyLinks() : null;
+  const results: { id: number; ok: boolean; error?: string; printifyDeleted?: boolean }[] = [];
   for (const id of listingIds) {
     if (!active.has(id)) { results.push({ id, ok: false, error: "Not an active listing in your shop." }); continue; }
     try {
       const l = await deactivateListing(conn.shopId, id, conn.accessToken);
-      results.push({ id, ok: l.state === "inactive", error: l.state === "inactive" ? undefined : `Etsy reports it as ${l.state}.` });
+      const ok = l.state === "inactive";
+      // Only remove the Printify product once Etsy has really taken the listing down.
+      let printifyDeleted: boolean | undefined;
+      const link = links?.get(String(id));
+      if (ok && link) printifyDeleted = await deleteProduct(link.shopId, link.productId).then(() => true, () => false);
+      results.push({ id, ok, printifyDeleted, error: ok ? undefined : `Etsy reports it as ${l.state}.` });
     } catch (e) {
       results.push({ id, ok: false, error: e instanceof Error ? e.message : "Failed" });
     }
@@ -254,7 +316,7 @@ export async function loadShopDashboard(repo: Repository): Promise<ShopDashboard
   const shopId = conn?.shopId ?? (Number(config.etsy.shopId) || null);
   if (!shopId) throw new ShopNotConfiguredError("Connect your Etsy shop to see it here.");
 
-  const [shop, linked] = await Promise.all([getShop(shopId), printifyLinkedListingIds()]);
+  const [shop, linked, sectionList] = await Promise.all([getShop(shopId), printifyLinks(), getSections(shopId).catch(() => [])]);
   let listings: EtsyShopListing[];
   let sales: ShopSales | null = null;
   let perListing: Map<number, { units: number; sales: number }> | null = null;
@@ -288,8 +350,37 @@ export async function loadShopDashboard(repo: Repository): Promise<ShopDashboard
       onVacation: shop.is_vacation,
     },
     listings: listings.map((l) => toRow(l, perListing ? (perListing.get(l.listing_id) ?? { units: 0, sales: 0 }) : null, linked)),
-    connection: { connected: !!conn, connectedAt: conn?.connectedAt, needsReconnect: !conn && rec?.status === "error", canEdit: canEditListings(conn) },
+    connection: { connected: !!conn, connectedAt: conn?.connectedAt, needsReconnect: !conn && rec?.status === "error", canEdit: canEditListings(conn), canOrganize: canOrganize(conn) },
+    sections: sectionList.map((x) => ({ id: x.shop_section_id, title: x.title, count: x.active_listing_count })),
     sales,
     fetchedAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Files the given active listings into shop sections by product type, creating
+ * any missing sections. Only called from an explicit, confirmed user action.
+ */
+export async function organizeIntoSections(repo: Repository, plan: { listingId: number; section: string }[]) {
+  const conn = await getEtsyConnection(repo);
+  if (!conn) throw new EtsyApiError("Connect your Etsy shop first.", 401);
+  if (!canOrganize(conn)) throw new EtsyApiError("Reconnect Etsy to allow MerchFlow to manage shop sections.", 403);
+  const sections = new Map((await getSections(conn.shopId)).map((x) => [x.title.toLowerCase(), x.shop_section_id]));
+  const created: string[] = [];
+  const results: { id: number; ok: boolean; section: string; error?: string }[] = [];
+  for (const { listingId, section } of plan) {
+    try {
+      let sid = sections.get(section.toLowerCase());
+      if (!sid) {
+        sid = (await createSection(conn.shopId, section, conn.accessToken)).shop_section_id;
+        sections.set(section.toLowerCase(), sid);
+        created.push(section);
+      }
+      await setListingSection(conn.shopId, listingId, sid, conn.accessToken);
+      results.push({ id: listingId, ok: true, section });
+    } catch (e) {
+      results.push({ id: listingId, ok: false, section, error: e instanceof Error ? e.message : "Failed" });
+    }
+  }
+  return { created, results };
 }

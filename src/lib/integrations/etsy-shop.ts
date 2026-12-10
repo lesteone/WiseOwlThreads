@@ -6,11 +6,12 @@ import { EtsyApiError } from "./etsy-market";
 /**
  * Etsy Open API v3 — the seller's own shop. Public shop data needs only the app
  * key; orders, drafts and inactive listings need an OAuth 2.0 (PKCE) token the
- * shop owner grants. Reads shop data; the only write is deactivating a listing
- * (listings_w), and only when the user explicitly asks for it.
+ * shop owner grants. Reads shop data; the only writes are deactivating a listing
+ * and filing listings into shop sections (listings_w, shops_w), each only when the
+ * user explicitly asks for it.
  */
 const API = "https://api.etsy.com/v3";
-export const ETSY_SCOPES = ["shops_r", "listings_r", "listings_w", "transactions_r"];
+export const ETSY_SCOPES = ["shops_r", "shops_w", "listings_r", "listings_w", "transactions_r"];
 
 export interface EtsyMoney {
   amount: number;
@@ -39,6 +40,7 @@ export interface EtsyImage {
 }
 export interface EtsyShopListing {
   listing_id: number;
+  shop_section_id?: number | null;
   title: string;
   state: string;
   url: string;
@@ -208,4 +210,30 @@ export const deactivateListing = (shopId: number, listingId: number, accessToken
     method: "PATCH",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ state: "inactive" }),
+  });
+
+export interface EtsySection {
+  shop_section_id: number;
+  title: string;
+  rank: number;
+  active_listing_count: number;
+}
+
+/** Shop sections (the categories buyers see in the shop). Public. */
+export const getSections = async (shopId: number) => (await get<{ results: EtsySection[] }>(`/application/shops/${shopId}/sections`)).results;
+
+/** Creates a shop section (shops_w). Etsy titles are at most 24 characters. */
+export const createSection = (shopId: number, title: string, accessToken: string) =>
+  get<EtsySection>(`/application/shops/${shopId}/sections`, accessToken, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ title: title.slice(0, 24) }),
+  });
+
+/** Files a listing into a shop section (listings_w). */
+export const setListingSection = (shopId: number, listingId: number, sectionId: number, accessToken: string) =>
+  get<EtsyShopListing>(`/application/shops/${shopId}/listings/${listingId}`, accessToken, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ shop_section_id: String(sectionId) }),
   });

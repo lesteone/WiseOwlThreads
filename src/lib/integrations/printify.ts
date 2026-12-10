@@ -182,3 +182,6 @@ export const listCatalogVariants = (blueprintId: number, providerId: number) =>
 /** Updates an existing (unpublished) product, e.g. its variant prices. */
 export const updateProduct = (shopId: number, productId: string, body: Partial<CreateProductInput>) =>
   call<PrintifyProduct>(`/shops/${shopId}/products/${encodeURIComponent(productId)}.json`, { method: "PUT", body });
+
+/** Deletes a product from the Printify shop (it does not touch the Etsy listing). */
+export const deleteProduct = (shopId: number, productId: string) => call<unknown>(`/shops/${shopId}/products/${encodeURIComponent(productId)}.json`, { method: "DELETE" });

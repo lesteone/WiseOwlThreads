@@ -2,19 +2,22 @@ import { z } from "zod";
 import { handle } from "@/lib/api";
 import { getRepository } from "@/lib/db";
 import { EtsyApiError } from "@/lib/integrations/etsy-market";
-import { deactivateShopListings } from "@/lib/services/etsy-shop";
+import { deactivateShopListings, organizeIntoSections } from "@/lib/services/etsy-shop";
 import { UserFacingError } from "@/lib/services/designs";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
-const Body = z.object({ action: z.literal("deactivate"), listingIds: z.array(z.number().int().positive()).min(1).max(50), confirm: z.literal(true) });
+const Deactivate = z.object({ action: z.literal("deactivate"), listingIds: z.array(z.number().int().positive()).min(1).max(100), deletePrintify: z.boolean().optional(), confirm: z.literal(true) });
+const Organize = z.object({ action: z.literal("organize"), plan: z.array(z.object({ listingId: z.number().int().positive(), section: z.string().trim().min(1).max(24) })).min(1).max(300), confirm: z.literal(true) });
+const Body = z.discriminatedUnion("action", [Deactivate, Organize]);
 
-/** Deactivates chosen listings on Etsy. Requires an explicit confirm from the UI. */
+/** Changes listings on Etsy. Every action requires an explicit confirm from the UI. */
 export const POST = handle(async (req: Request) => {
-  const { listingIds } = Body.parse(await req.json());
+  const body = Body.parse(await req.json());
+  const repo = await getRepository();
   try {
-    const results = await deactivateShopListings(await getRepository(), listingIds);
-    return { results };
+    if (body.action === "organize") return await organizeIntoSections(repo, body.plan);
+    return { results: await deactivateShopListings(repo, body.listingIds, !!body.deletePrintify) };
   } catch (e) {
     if (e instanceof EtsyApiError) throw new UserFacingError(e.message, e.status === 401 || e.status === 403 ? 409 : 502);
     throw e;

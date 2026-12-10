@@ -1,11 +1,12 @@
 "use client";
-import { AlertTriangle, CheckCircle2, EyeOff, ExternalLink, Eye, Heart, Link2Off, RefreshCw, ShoppingBag, Star, Store } from "lucide-react";
+import { AlertTriangle, CheckCircle2, EyeOff, FolderTree, Search, ExternalLink, Eye, Heart, Link2Off, RefreshCw, ShoppingBag, Star, Store } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Badge, type BadgeTone } from "@/components/ui/badge";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { cn } from "@/components/ui/cn";
+import { Modal } from "@/components/ui/modal";
 import { PageHeader } from "@/components/ui/page-header";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/client-api";
@@ -31,28 +32,55 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
   const [busy, setBusy] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [deactivating, setDeactivating] = useState(false);
+  const [query, setQuery] = useState("");
+  const [confirmDeactivate, setConfirmDeactivate] = useState(false);
+  const [deletePrintify, setDeletePrintify] = useState(false);
+  const [organizing, setOrganizing] = useState(false);
+  const [orgBusy, setOrgBusy] = useState(false);
   const { shop, sales, connection } = data;
   const fmt = (n: number, currency = shop.currency) => new Intl.NumberFormat("en-US", { style: "currency", currency }).format(n);
 
   const orphans = data.listings.filter((l) => l.state === "active" && l.printify === "not_linked");
   const states = useMemo(() => ["all", ...Array.from(new Set(data.listings.map((l) => l.state))), ...(orphans.length ? ["not_in_printify"] : [])], [data.listings, orphans.length]);
   const inState = (l: ShopListingRow, s: string) => s === "all" || (s === "not_in_printify" ? l.state === "active" && l.printify === "not_linked" : l.state === s);
-  const rows = useMemo(() => data.listings.filter((l) => inState(l, state)).sort(SORTS[sort].fn), [data.listings, state, sort]);
+  const q = query.trim().toLowerCase();
+  const rows = useMemo(() => data.listings.filter((l) => inState(l, state) && (!q || l.title.toLowerCase().includes(q) || l.suggestedSection.toLowerCase().includes(q))).sort(SORTS[sort].fn), [data.listings, state, sort, q]);
+  const sectionName = new Map(data.sections.map((x) => [x.id, x.title]));
+  // Active listings not yet in the section that matches their product type.
+  const toFile = data.listings.filter((l) => l.state === "active" && sectionName.get(l.sectionId ?? -1)?.toLowerCase() !== l.suggestedSection.toLowerCase());
+  const plan = Object.entries(toFile.reduce<Record<string, number>>((m, l) => ({ ...m, [l.suggestedSection]: (m[l.suggestedSection] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
+  const shownActive = rows.filter((l) => l.state === "active");
+  const allShownPicked = shownActive.length > 0 && shownActive.every((l) => picked.has(l.id));
+
+  async function organize() {
+    setOrgBusy(true);
+    try {
+      const r = await api<{ created: string[]; results: { id: number; ok: boolean; error?: string }[] }>("/api/integrations/etsy/listings", { body: { action: "organize", plan: toFile.map((l) => ({ listingId: l.id, section: l.suggestedSection })), confirm: true } });
+      const failed = r.results.filter((x) => !x.ok);
+      toast(failed.length ? `Filed ${r.results.length - failed.length}; ${failed.length} failed: ${failed[0].error}` : `Filed ${r.results.length} listings into sections${r.created.length ? ` (new: ${r.created.join(", ")})` : ""}`, failed.length ? "error" : "success");
+      setOrganizing(false);
+      router.refresh();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setOrgBusy(false);
+    }
+  }
   const selectable = connection.connected;
   const togglePick = (id: number) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   async function deactivate() {
     const chosen = data.listings.filter((l) => picked.has(l.id));
     if (!chosen.length) return;
-    const list = chosen.map((l) => `• ${l.title.slice(0, 70)}`).join("\n");
-    if (!confirm(`Deactivate ${chosen.length} listing${chosen.length > 1 ? "s" : ""} on Etsy?\n\n${list}\n\nThey'll be hidden from buyers right away. They stay in Etsy Shop Manager (Inactive) with their photos and reviews, and you can reactivate them there (Etsy charges its usual listing fee to renew).`)) return;
     setDeactivating(true);
     try {
-      const r = await api<{ results: { id: number; ok: boolean; error?: string }[] }>("/api/integrations/etsy/listings", { method: "POST", body: { action: "deactivate", listingIds: chosen.map((l) => l.id), confirm: true } });
+      const r = await api<{ results: { id: number; ok: boolean; error?: string; printifyDeleted?: boolean }[] }>("/api/integrations/etsy/listings", { method: "POST", body: { action: "deactivate", listingIds: chosen.map((l) => l.id), deletePrintify, confirm: true } });
       const ok = r.results.filter((x) => x.ok).length;
+      const removed = r.results.filter((x) => x.printifyDeleted).length;
       const failed = r.results.filter((x) => !x.ok);
-      toast(failed.length ? `Deactivated ${ok}; ${failed.length} failed: ${failed[0].error}` : `Deactivated ${ok} listing${ok === 1 ? "" : "s"} on Etsy`, failed.length ? "error" : "success");
+      toast(failed.length ? `Deactivated ${ok}; ${failed.length} failed: ${failed[0].error}` : `Deactivated ${ok} listing${ok === 1 ? "" : "s"} on Etsy${deletePrintify ? `; deleted ${removed} Printify product${removed === 1 ? "" : "s"}` : ""}`, failed.length ? "error" : "success");
       setPicked(new Set());
+      setConfirmDeactivate(false);
       router.refresh();
     } catch (e) {
       toast((e as Error).message, "error");
@@ -111,6 +139,17 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
         </Card>
       )}
       {error && <Card className="mb-5 border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</Card>}
+      {connection.connected && toFile.length > 0 && (
+        <Card className="mb-5 flex flex-col gap-3 p-4 text-sm sm:flex-row sm:items-center">
+          <FolderTree className="size-4 shrink-0 text-brand-600" />
+          <p className="flex-1">{toFile.length} active listing{toFile.length === 1 ? " isn't" : "s aren't"} in a shop section for {toFile.length === 1 ? "its" : "their"} product type. Sections let customers browse your shop by product (Tumblers, Mouse Pads, Totes…).</p>
+          {connection.canOrganize ? (
+            <Button variant="secondary" onClick={() => setOrganizing(true)}>Organize into sections</Button>
+          ) : (
+            <a href="/api/integrations/etsy/connect" className={buttonClass("secondary")} title="MerchFlow needs permission to manage shop sections">Reconnect Etsy to organize</a>
+          )}
+        </Card>
+      )}
       {connection.needsReconnect && <Card className="mb-5 border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">Etsy access expired or was revoked. Reconnect to see orders and sales again.</Card>}
       {shop.onVacation && <Card className="mb-5 border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">Your shop is in vacation mode.</Card>}
 
@@ -184,9 +223,16 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+          <label className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search, e.g. bottle, tote" aria-label="Search listings" className="h-9 w-48 rounded-xl border border-zinc-200 bg-white pl-8 pr-3 text-sm" />
+          </label>
+          {selectable && shownActive.length > 0 && (
+            <Button variant="ghost" size="sm" onClick={() => setPicked((p) => { const n = new Set(p); for (const l of shownActive) { if (allShownPicked) n.delete(l.id); else n.add(l.id); } return n; })}>{allShownPicked ? "Unselect shown" : `Select ${shownActive.length} shown`}</Button>
+          )}
           {selectable && picked.size > 0 && (connection.canEdit ? (
-            <Button variant="secondary" onClick={deactivate} loading={deactivating}><EyeOff className="size-4" />Deactivate selected ({picked.size})</Button>
+            <Button variant="secondary" onClick={() => { setDeletePrintify(false); setConfirmDeactivate(true); }} loading={deactivating}><EyeOff className="size-4" />Deactivate selected ({picked.size})</Button>
           ) : (
             <a href="/api/integrations/etsy/connect" className={buttonClass("secondary")} title="MerchFlow needs one extra Etsy permission to deactivate listings"><Store className="size-4" />Reconnect Etsy to deactivate</a>
           ))}
@@ -200,7 +246,7 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
             <thead className="border-b border-zinc-100 text-left text-xs text-zinc-500">
               <tr>
                 {selectable && <th className="w-8 p-3 pl-4"><span className="sr-only">Select</span></th>}
-                <th className="p-3 pl-4">Listing</th><th className="p-3">Status</th>{rows.some((l) => l.printify) && <th className="p-3">Printify</th>}<th className="p-3 text-right">Price</th><th className="p-3 text-right">Views</th><th className="p-3 text-right">Favorites</th>
+                <th className="p-3 pl-4">Listing</th><th className="p-3">Status</th>{rows.some((l) => l.printify) && <th className="p-3">Printify</th>}<th className="p-3">Section</th><th className="p-3 text-right">Price</th><th className="p-3 text-right">Views</th><th className="p-3 text-right">Favorites</th>
                 {sales && <><th className="p-3 text-right">Sold · {sales.windowDays}d</th><th className="p-3 text-right">Sales · {sales.windowDays}d</th></>}
                 <th className="p-3">Updated</th>
               </tr>
@@ -217,6 +263,7 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
                   </td>
                   <td className="p-3"><Badge tone={STATE_TONE[l.state] ?? "neutral"}>{l.state.replace("_", " ")}</Badge></td>
                   {rows.some((x) => x.printify) && <td className="p-3">{l.printify === "linked" ? <Badge tone="green">Linked</Badge> : l.printify === "not_linked" ? <Badge tone="amber" title="No product in your Printify shop is linked to this listing">Not linked</Badge> : null}</td>}
+                  <td className="p-3 text-xs">{l.sectionId && sectionName.get(l.sectionId) ? <span className="text-zinc-700">{sectionName.get(l.sectionId)}</span> : <span className="text-zinc-400" title="Suggested section">→ {l.suggestedSection}</span>}</td>
                   <td className="p-3 text-right tabular-nums">{fmt(l.price, l.currency)}</td>
                   <td className="p-3 text-right tabular-nums">{l.views.toLocaleString()}</td>
                   <td className="p-3 text-right tabular-nums">{l.favorites.toLocaleString()}</td>
@@ -224,7 +271,7 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
                   <td className="p-3 text-xs text-zinc-500">{formatDate(l.updatedAt)}</td>
                 </tr>
               ))}
-              {!rows.length && <tr><td colSpan={10} className="p-8 text-center text-zinc-500">No listings here.</td></tr>}
+              {!rows.length && <tr><td colSpan={11} className="p-8 text-center text-zinc-500">No listings here.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -248,6 +295,28 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
             </tbody>
           </table>
         </Card>
+      )}
+      {confirmDeactivate && (
+        <Modal open onClose={() => !deactivating && setConfirmDeactivate(false)} title={`Deactivate ${picked.size} listing${picked.size === 1 ? "" : "s"} on Etsy?`} footer={<><Button variant="ghost" disabled={deactivating} onClick={() => setConfirmDeactivate(false)}>Cancel</Button><Button onClick={deactivate} loading={deactivating}><EyeOff className="size-4" />Deactivate {picked.size}</Button></>}>
+          <div className="space-y-3 p-5 text-sm">
+            <ul className="max-h-60 list-disc space-y-0.5 overflow-y-auto pl-5 text-xs text-zinc-600">{data.listings.filter((l) => picked.has(l.id)).map((l) => <li key={l.id}>{l.title}</li>)}</ul>
+            <p className="text-zinc-600">They&apos;re hidden from buyers right away and stay in Etsy Shop Manager (Inactive) with their photos and reviews. You can reactivate them there; Etsy charges its usual listing fee to renew.</p>
+            {data.listings.some((l) => picked.has(l.id) && l.printify === "linked") && (
+              <label className="flex items-start gap-2 rounded-xl border border-zinc-200 p-3"><input type="checkbox" className="mt-0.5 accent-brand-600" checked={deletePrintify} onChange={(e) => setDeletePrintify(e.target.checked)} /><span>Also <strong>delete</strong> the linked Printify products ({data.listings.filter((l) => picked.has(l.id) && l.printify === "linked").length}). Use this when you&apos;re replacing them; it can&apos;t be undone. Your designs in MerchFlow are kept.</span></label>
+            )}
+          </div>
+        </Modal>
+      )}
+      {organizing && (
+        <Modal open onClose={() => !orgBusy && setOrganizing(false)} title="Organize your shop into sections" footer={<><Button variant="ghost" disabled={orgBusy} onClick={() => setOrganizing(false)}>Cancel</Button><Button onClick={organize} loading={orgBusy}><FolderTree className="size-4" />File {toFile.length} listings</Button></>}>
+          <div className="space-y-3 p-5 text-sm">
+            <p className="text-zinc-600">Each active listing goes into the section for its product type, worked out from its Printify product (or its title). Missing sections are created. Nothing else about the listings changes.</p>
+            <ul className="divide-y divide-zinc-100 rounded-xl border border-zinc-200">
+              {plan.map(([name, n]) => <li key={name} className="flex justify-between px-3 py-2"><span>{name}{!data.sections.some((x) => x.title.toLowerCase() === name.toLowerCase()) && <span className="ml-2 text-xs text-brand-600">new section</span>}</span><span className="tabular-nums text-zinc-500">{n}</span></li>)}
+            </ul>
+            <p className="text-xs text-zinc-500">Tip: run this again after publishing new products to file them too.</p>
+          </div>
+        </Modal>
       )}
     </>
   );

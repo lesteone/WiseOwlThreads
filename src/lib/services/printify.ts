@@ -48,7 +48,24 @@ const isLabelPosition = (position: string) => /neck|label|tag/i.test(position);
  * images (your brand label), the target placement gets the new artwork, and
  * the template's own design artwork (front/back/sleeves) is NOT copied.
  */
-export function buildPrintAreas(template: PrintifyProduct, imageId: string, placement: PrintPlacement, areaSizes: AreaSizes = {}, image?: ImageSize): CreateProductInput["print_areas"] {
+/**
+ * All-over-print totes print on ONE tall panel (about 1:2) that folds at the bag's
+ * bottom seam: the top half becomes one side, the bottom half the other side
+ * (upside down on the flat panel). Centring art on it puts it on the seam, so
+ * the art goes on each half instead, the lower copy rotated 180°.
+ */
+export function foldedPanelImages(imageId: string, area: { width: number; height: number }, image?: ImageSize, margin = 0.8) {
+  const half = area.height / 2 / area.width; // height of one side relative to the panel width
+  const imgAspect = image && image.width > 0 ? image.height / image.width : 1;
+  const scale = Math.round(Math.min(margin, (half * margin) / imgAspect) * 1000) / 1000;
+  return [
+    { id: imageId, x: 0.5, y: 0.25, scale, angle: 0 },
+    { id: imageId, x: 0.5, y: 0.75, scale, angle: 180 },
+  ];
+}
+export const isFoldedPanel = (area?: { width: number; height: number }) => !!area && area.height >= area.width * 1.8;
+
+export function buildPrintAreas(template: PrintifyProduct, imageId: string, placement: PrintPlacement, areaSizes: AreaSizes = {}, image?: ImageSize, opts: { foldedTote?: boolean } = {}): CreateProductInput["print_areas"] {
   const areas: PrintifyPrintArea[] = template.print_areas.length
     ? template.print_areas
     : [{ variant_ids: template.variants.map((v) => v.id), placeholders: [{ position: "front", images: [] }] }];
@@ -59,7 +76,11 @@ export function buildPrintAreas(template: PrintifyProduct, imageId: string, plac
       .filter((p) => p.position !== target.position && isLabelPosition(p.position))
       .map((p) => ({ position: p.position, images: p.images.map(({ id, x, y, scale, angle }) => ({ id, x, y, scale, angle })) }))
       .filter((p) => p.images.length);
-    placeholders.push({ position: target.position, images: [{ id: imageId, x: target.x, y: target.y, scale: target.scale, angle: target.angle }] });
+    const size = areaSizes[target.position];
+    const images = opts.foldedTote && isFoldedPanel(size)
+      ? foldedPanelImages(imageId, size, image)
+      : [{ id: imageId, x: target.x, y: target.y, scale: target.scale, angle: target.angle }];
+    placeholders.push({ position: target.position, images });
     return { variant_ids: area.variant_ids, placeholders };
   });
 }
@@ -133,7 +154,7 @@ export async function createPrintifyDraft(repo: Repository, workflowId: string, 
     blueprint_id: template.blueprint_id,
     print_provider_id: template.print_provider_id,
     variants: buildVariants(template, price),
-    print_areas: buildPrintAreas(template, upload.id, design.brief.placement, areaSizes, { width: upload.width || design.width, height: upload.height || design.height }),
+    print_areas: buildPrintAreas(template, upload.id, design.brief.placement, areaSizes, { width: upload.width || design.width, height: upload.height || design.height }, { foldedTote: productType === "tote" }),
   });
 
   const ref: PrintifyRef = {
