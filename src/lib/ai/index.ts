@@ -4,7 +4,7 @@ import { z } from "zod";
 import { config, isOpenAIEnabled } from "../config";
 import { DESIGN_STYLES, PRODUCT_TYPES, SEASONS, type AppSettings, type Design, type DesignBrief, type ListingTemplate, type ProductType } from "../types";
 import { generateMockArtwork, PRINT_H, PRINT_W } from "./mock-artwork";
-import { mockListing, mockTrends, type ListingDraft, type TrendDraft } from "./mock-text";
+import { mockListing, mockThemeIdeas, mockTrends, type ListingDraft, type TrendDraft } from "./mock-text";
 import { calendarForPrompt } from "../seasonal";
 import { keyedBackgroundPrompt, pickKeyColor, removeKeyedBackground } from "./background";
 import { buildImagePrompt, buildListingSystemPrompt, buildListingUserPrompt } from "./prompts";
@@ -36,7 +36,19 @@ export interface AIProvider {
   generateArtwork(brief: DesignBrief, opts: ArtworkOptions): Promise<GeneratedImage[]>;
   generateListing(design: Design, template: ListingTemplate, settings: AppSettings): Promise<ListingDraft>;
   generateTrends(filters: { niche?: string; season?: string; aesthetic?: string; audience?: string; count?: number }): Promise<TrendDraft[]>;
+  /** Several distinct design ideas (phrase + artwork concept) that share one theme. */
+  generateThemeIdeas(theme: string, count: number): Promise<ThemeIdea[]>;
 }
+
+export interface ThemeIdea {
+  text: string;
+  concept: string;
+}
+
+export const ThemeIdeasSchema = z
+  .object({ ideas: z.array(z.object({ text: z.string().optional().default(""), concept: z.string().optional().default("") }).loose()).optional().default([]) })
+  .loose()
+  .transform((o) => o.ideas.map((i) => ({ text: i.text.trim().slice(0, 60), concept: i.concept.trim().slice(0, 300) })).filter((i) => i.concept || i.text));
 
 // ── Mock ─────────────────────────────────────────────────────
 const mockProvider: AIProvider = {
@@ -57,6 +69,9 @@ const mockProvider: AIProvider = {
   },
   async generateTrends(filters) {
     return mockTrends(filters);
+  },
+  async generateThemeIdeas(theme, count) {
+    return mockThemeIdeas(theme, count);
   },
 };
 
@@ -333,6 +348,18 @@ Return ONLY a JSON object of the form {"ideas": [ ... ]} with exactly ${count} i
       const ideas = await json(TrendSchema, system, user);
       if (!ideas.length) throw new z.ZodError([{ code: "custom", path: ["ideas"], message: "No usable ideas", input: null }]);
       return ideas.map((i) => ({ ...i, source: "ai-generated" as const }));
+    },
+    async generateThemeIdeas(theme, count) {
+      const system = `You write design ideas for a print-on-demand Etsy shop (tumblers, tees, tank tops, long sleeves, hoodies). The user gives ONE theme. Return ${count} DIFFERENT designs that clearly belong to that theme as a matching collection, but each with its own angle: vary the joke or sentiment, the subject of the illustration and the layout.
+Rules:
+- "text": a short original phrase printed on the product (2–6 words), or "" for an illustration-only design (at most 1 in 5).
+- "concept": one sentence describing the artwork (subject, style, composition) for an image model.
+- 100% original: never name or depict trademarked brands, logos, car makers or models, chassis codes, sports teams, characters, celebrities or real people, and never use well-known copyrighted slogans.
+- No two ideas may share the same phrase or main subject.
+Return ONLY JSON: {"ideas":[{"text":"...","concept":"..."}]}`;
+      const ideas = await json(ThemeIdeasSchema, system, JSON.stringify({ theme, count }));
+      if (!ideas.length) throw new z.ZodError([{ code: "custom", path: ["ideas"], message: "No usable ideas", input: null }]);
+      return ideas.slice(0, count);
     },
   };
 }

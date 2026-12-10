@@ -175,3 +175,26 @@ export function mockTrends(opts: { niche?: string; season?: string; aesthetic?: 
   }
   return out;
 }
+
+/** Simulated theme collection: fills a few phrase/layout patterns with the theme. Clearly generic; the real AI does better. */
+export function mockThemeIdeas(theme: string, count: number): { text: string; concept: string }[] {
+  const t = titleCase(theme.trim() || "Weekend Projects");
+  const patterns: [string, string][] = [
+    [`Powered by ${t}`, `bold retro badge with a lightning bolt and ${theme} icons`],
+    [`${t} Club`, `vintage circular club emblem with ${theme} illustration and banner ribbon`],
+    [`Just One More ${t}`, `playful hand-lettered phrase with a small ${theme} doodle`],
+    [`${t} Season`, `sunset gradient landscape scene with ${theme} silhouettes`],
+    [`Fueled by Coffee and ${t}`, `coffee cup and ${theme} elements in distressed screen-print style`],
+    [`Certified ${t} Enthusiast`, `stamp-style certificate seal with ${theme} line art`],
+    [`Born to ${t}`, `old-school tattoo flash style with ${theme} motif and banner`],
+    [`${t} Therapy`, `minimal line drawing of ${theme} with calm pastel palette`],
+    [`Est. ${t} Dept.`, `worn workshop sign with ${theme} tools and rivets`],
+    [`Keep Calm and ${t}`, `modern typographic stack with ${theme} icon accents`],
+    [`${t} Life`, `retro 70s wavy text with ${theme} illustration`],
+    [`Weekend Plans: ${t}`, `checklist-style typography with a ${theme} sketch`],
+  ];
+  return Array.from({ length: count }, (_, i) => {
+    const [text, concept] = patterns[i % patterns.length];
+    return { text: text.slice(0, 60), concept };
+  });
+}

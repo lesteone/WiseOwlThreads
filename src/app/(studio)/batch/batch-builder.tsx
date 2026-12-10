@@ -26,6 +26,10 @@ interface Item {
   designId?: string;
   listing?: Listing;
   error?: string;
+  /** The product this design (and its listing / Printify product) is for. */
+  productType: ProductType;
+  /** Other products that re-use this artwork once it's approved (each becomes its own listing). */
+  shareWith?: ProductType[];
 }
 
 const STORAGE = "mf_batch_v1";
@@ -33,11 +37,12 @@ const PALETTES = [
   ["#1f2937", "#f5f0e6", "#c2410c", "#0f766e"], ["#0b132b", "#f5f3f4", "#e63946", "#ffb703"], ["#fefae0", "#dda15e", "#bc6c25", "#283618"],
   ["#ffe5ec", "#fb6f92", "#3a0ca3", "#ffb3c6"], ["#f1faee", "#a8dadc", "#457b9d", "#1d3557"], ["#1b1b1e", "#d8dbe2", "#a9bcd0", "#58a4b0"],
 ];
-const PLACEMENTS: Record<string, { id: PrintPlacement; label: string }[]> = {
-  tumbler: [{ id: "front-center", label: "One side (front)" }, { id: "wrap", label: "Full wrap" }],
-  mousepad: [{ id: "full-surface", label: "Full surface" }],
-  default: [{ id: "front-center", label: "Front center" }, { id: "left-chest", label: "Left chest" }, { id: "full-back", label: "Full back" }],
-};
+const TUMBLER_PLACEMENTS: { id: PrintPlacement; label: string }[] = [{ id: "front-center", label: "One side (front)" }, { id: "wrap", label: "Full wrap" }];
+const APPAREL_PLACEMENTS: { id: PrintPlacement; label: string }[] = [{ id: "front-center", label: "Front center" }, { id: "left-chest", label: "Left chest" }, { id: "full-back", label: "Full back" }];
+/** Products printed from wide (landscape) artwork; everything else uses upright artwork. */
+const WIDE: ProductType[] = ["tumbler", "mousepad"];
+const APPAREL: ProductType[] = ["tshirt", "tanktop", "longsleeve", "sweatshirt", "hoodie"];
+const STORAGE_LEGACY_TYPE = "tumbler" as ProductType;
 
 /** Runs `fn` over items with limited concurrency. */
 async function pool<T>(xs: T[], limit: number, fn: (x: T) => Promise<void>) {
@@ -49,8 +54,12 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
   const toast = useToast();
   const [items, setItems] = useState<Item[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [productType, setProductType] = useState<ProductType>("tumbler");
-  const [placement, setPlacement] = useState<PrintPlacement>("front-center");
+  const [productTypes, setProductTypes] = useState<ProductType[]>(["tumbler"]);
+  const [tumblerPlacement, setTumblerPlacement] = useState<PrintPlacement>("front-center");
+  const [apparelPlacement, setApparelPlacement] = useState<PrintPlacement>("front-center");
+  const [theme, setTheme] = useState("");
+  const [themeCount, setThemeCount] = useState(6);
+  const [suggesting, setSuggesting] = useState(false);
   const [variations, setVariations] = useState(1);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [custom, setCustom] = useState("");
@@ -62,30 +71,61 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE) ?? "null");
-      if (saved?.items?.length) { setItems(saved.items.map((i: Item) => (["designing", "approving", "writing", "sending"].includes(i.status) ? { ...i, status: i.listing ? "listed" : i.designs.length ? "review" : "queued" } : i))); setProductType(saved.productType ?? "tumbler"); }
+      if (saved?.items?.length) {
+        const legacy: ProductType = saved.productType ?? STORAGE_LEGACY_TYPE;
+        setItems(saved.items.map((i: Item) => {
+          const it = { ...i, productType: i.productType ?? legacy };
+          return ["designing", "approving", "writing", "sending"].includes(it.status) ? { ...it, status: it.listing ? "listed" : it.designs.length ? "review" : "queued" } : it;
+        }));
+      }
+      if (saved?.productTypes?.length) setProductTypes(saved.productTypes);
     } catch {}
     setLoaded(true);
   }, []);
-  useEffect(() => { if (loaded) localStorage.setItem(STORAGE, JSON.stringify({ items, productType })); }, [items, productType, loaded]);
+  useEffect(() => { if (loaded) localStorage.setItem(STORAGE, JSON.stringify({ items, productTypes })); }, [items, productTypes, loaded]);
 
   const patch = (key: string, p: Partial<Item>) => setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x)));
-  const placements = PLACEMENTS[productType] ?? PLACEMENTS.default;
-  useEffect(() => { if (!placements.some((p) => p.id === placement)) setPlacement(placements[0].id); }, [productType]); // eslint-disable-line react-hooks/exhaustive-deps
+  const placementFor = (pt: ProductType): PrintPlacement => (pt === "tumbler" ? tumblerPlacement : pt === "mousepad" ? "full-surface" : APPAREL.includes(pt) ? apparelPlacement : "front-center");
+  // In catalogue order, split into the artwork shapes needed: one design per shape, re-used across its products.
+  const chosen = PRODUCT_TYPES.map((p) => p.id).filter((id) => productTypes.includes(id));
+  const groups = [chosen.filter((t) => WIDE.includes(t)), chosen.filter((t) => !WIDE.includes(t))].filter((g) => g.length);
+  const toggleType = (pt: ProductType) => setProductTypes((xs) => (xs.includes(pt) ? xs.filter((x) => x !== pt) : [...xs, pt]));
 
   const customLines = custom.split("\n").map((l) => l.trim()).filter(Boolean);
   const total = picked.size + customLines.length;
 
+  async function suggest() {
+    setSuggesting(true);
+    try {
+      const r = await api<{ ideas: { text: string; concept: string }[]; dropped: number }>("/api/batch/ideas", { body: { theme, count: themeCount } });
+      const lines = r.ideas.map((i) => `${i.text || "(no text)"} | ${i.concept}`);
+      setCustom((c) => [c.trim(), ...lines].filter(Boolean).join("\n"));
+      toast(`Added ${lines.length} ideas for "${theme}". Edit or delete any line before creating designs.${r.dropped ? ` ${r.dropped} dropped for naming brands.` : ""}`);
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setSuggesting(false);
+    }
+  }
+
   function start() {
-    const base = { niche: "", audience: "", complexity: "moderate" as const, productType, placement, instructions: "" };
-    const fromIdeas: Item[] = ideas.filter((t) => picked.has(t.id)).map((t) => ({
-      key: crypto.randomUUID(), title: t.phrases[0] || t.title, trendId: t.id, status: "queued", designs: [],
-      brief: { ...base, concept: `${t.concept} Artwork: ${t.suggestedArtwork}.`, text: t.phrases[0] ?? "", niche: t.niche, audience: t.audience, style: t.style, palette: t.palette },
-    }));
-    const fromCustom: Item[] = customLines.map((line, i) => {
-      const [text, concept] = line.split("|").map((x) => x.trim());
-      return { key: crypto.randomUUID(), title: text, status: "queued", designs: [], brief: { ...base, text, concept: concept || `Original design built around the phrase "${text}"`, style: defaultStyle, palette: PALETTES[i % PALETTES.length] } };
-    });
-    const next = [...fromIdeas, ...fromCustom];
+    const base = { niche: "", audience: "", complexity: "moderate" as const, instructions: "" };
+    const seeds: { title: string; trendId?: string; brief: Omit<DesignBrief, "productType" | "placement"> }[] = [
+      ...ideas.filter((t) => picked.has(t.id)).map((t) => ({
+        title: t.phrases[0] || t.title, trendId: t.id,
+        brief: { ...base, concept: `${t.concept} Artwork: ${t.suggestedArtwork}.`, text: t.phrases[0] ?? "", niche: t.niche, audience: t.audience, style: t.style, palette: t.palette },
+      })),
+      ...customLines.map((line, i) => {
+        const [rawText, concept] = line.split("|").map((x) => x.trim());
+        const text = /^\(no text\)$/i.test(rawText) ? "" : rawText;
+        return { title: text || (concept ?? "").slice(0, 60), brief: { ...base, text, concept: concept || `Original design built around the phrase "${text}"`, niche: theme.trim(), style: defaultStyle, palette: PALETTES[i % PALETTES.length] } };
+      }),
+    ];
+    const next: Item[] = seeds.flatMap((sd) => groups.map((g) => ({
+      key: crypto.randomUUID(), title: sd.title, trendId: sd.trendId ?? null, status: "queued" as const, designs: [],
+      productType: g[0], shareWith: g.slice(1),
+      brief: { ...sd.brief, productType: g[0], placement: placementFor(g[0]) },
+    })));
     setItems(next);
     void runDesigns(next);
   }
@@ -120,11 +160,33 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
         // Discard the variations that weren't picked.
         await Promise.all(it.designs.filter((d) => d.id !== it.designId).map((d) => api(`/api/designs/${d.id}`, { method: "DELETE" }).catch(() => undefined)));
         patch(it.key, { status: "approved", designs: it.designs.filter((d) => d.id === it.designId) });
+        await shareArtwork({ ...it, status: "approved" });
       } catch (e) {
         patch(it.key, { status: "error", error: (e as Error).message });
       }
     });
     setBusy(null);
+  }
+
+  /** Creates one approved copy of the artwork per extra product, each as its own batch item. */
+  async function shareArtwork(it: Item) {
+    const rest = it.shareWith ?? [];
+    if (!rest.length || !it.designId) return;
+    const made: Item[] = [];
+    const failed: ProductType[] = [];
+    for (const pt of rest) {
+      try {
+        const copy = await api<Design>(`/api/designs/${it.designId}/copy`, { body: { productType: pt, placement: placementFor(pt) } });
+        made.push({ key: crypto.randomUUID(), title: it.title, trendId: it.trendId, status: "approved", designs: [copy], designId: copy.id, productType: pt, brief: copy.brief });
+      } catch {
+        failed.push(pt);
+      }
+    }
+    setItems((xs) => {
+      const i = xs.findIndex((x) => x.key === it.key);
+      const parent = { ...xs[i], shareWith: failed, error: failed.length ? `Couldn't copy to ${failed.map((f) => labelFor(PRODUCT_TYPES, f)).join(", ")}. Use "Retry copies" to try again.` : undefined };
+      return [...xs.slice(0, i), parent, ...made, ...xs.slice(i + 1)];
+    });
   }
 
   async function writeListings() {
@@ -158,12 +220,12 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
   }
 
   async function sendToPrintify() {
-    const list = itemsRef.current.filter((i) => i.status === "reviewed");
+    const list = itemsRef.current.filter((i) => i.status === "reviewed" && hasTemplate(i.productType));
     setBusy("printify");
     await pool(list, 2, async (it) => {
       patch(it.key, { status: "sending", error: undefined });
       try {
-        await api("/api/integrations/printify/products", { body: { designId: it.designId, productType } });
+        await api("/api/integrations/printify/products", { body: { designId: it.designId, productType: it.productType } });
         patch(it.key, { status: "sent" });
       } catch (e) {
         patch(it.key, { status: "reviewed", error: (e as Error).message });
@@ -174,8 +236,11 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
   }
 
   const count = (s: Status | Status[]) => items.filter((i) => ([] as Status[]).concat(s).includes(i.status)).length;
-  const hasTemplate = !!printify?.templates.includes(productType);
-  const product = labelFor(PRODUCT_TYPES, productType);
+  const hasTemplate = (pt: ProductType) => !!printify?.templates.includes(pt);
+  const missingTemplates = (items.length ? Array.from(new Set(items.map((i) => i.productType))) : chosen).filter((pt) => !hasTemplate(pt));
+  const sendable = items.filter((i) => i.status === "reviewed" && hasTemplate(i.productType)).length;
+  const productNames = chosen.map((pt) => labelFor(PRODUCT_TYPES, pt).toLowerCase());
+  const images = total * groups.length * variations;
 
   if (!loaded) return null;
 
@@ -184,14 +249,23 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
       <PageHeader
         eyebrow="Create"
         title="Batch Builder"
-        description={`Turn a set of ideas into finished ${product.toLowerCase()} listings in one pass: designs → your approval → listing copy → your review → unpublished Printify products. Publishing stays a separate, confirmed step in the Launch Center.`}
+        description={`Turn a theme or a set of ideas into finished listings for several products in one pass: designs → your approval → listing copy → your review → unpublished Printify products. Publishing stays a separate, confirmed step in the Launch Center.`}
         actions={items.length > 0 && <Button variant="ghost" disabled={!!busy} onClick={() => { if (confirm("Start a new batch? Designs and listings already created stay in My Designs and the Launch Center.")) setItems([]); }}>Start new batch</Button>}
       />
 
       {items.length === 0 ? (
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
           <Card>
-            <CardHeader title="1. Pick ideas" description="Timely ideas from Trend Radar (saved first, out-of-season hidden), and/or your own phrases." />
+            <CardHeader title="1. Pick ideas" description="Start from a theme, pick timely ideas from Trend Radar, and/or type your own phrases." />
+            <div className="flex flex-col gap-2 border-t border-zinc-100 p-5 sm:flex-row sm:items-end">
+              <Field label="Theme" hint='e.g. "90s tuner car culture", "weekend garage mechanic", "cozy winter cabin". The AI drafts matching designs below for you to edit.' className="flex-1">
+                <Input value={theme} onChange={(e) => setTheme(e.target.value)} placeholder="90s tuner car culture" onKeyDown={(e) => { if (e.key === "Enter" && theme.trim().length > 1) void suggest(); }} />
+              </Field>
+              <Field label="How many">
+                <Select value={themeCount} onChange={(e) => setThemeCount(Number(e.target.value))}>{[4, 6, 8, 10, 12].map((n) => <option key={n} value={n}>{n}</option>)}</Select>
+              </Field>
+              <Button variant="secondary" disabled={theme.trim().length < 2} loading={suggesting} onClick={suggest} className="sm:mb-[22px]"><Sparkles className="size-4" />Suggest designs</Button>
+            </div>
             <div className="max-h-[420px] divide-y divide-zinc-100 overflow-y-auto border-y border-zinc-100">
               {ideas.length === 0 && <p className="p-5 text-sm text-zinc-500">No in-season ideas yet. <Link href="/trends" className="text-brand-600">Generate some in Trend Radar</Link>, or type your own below.</p>}
               {ideas.map((t) => {
@@ -209,28 +283,41 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
               })}
             </div>
             <div className="p-5">
-              <Field label="Your own phrases (one per line, optional)" hint='Write "Phrase | concept" to describe the artwork, e.g. "Running on Coffee and Chaos | retro coffee cup with steam swirls". Brand names, characters and logos are blocked.'>
-                <Textarea rows={5} value={custom} onChange={(e) => setCustom(e.target.value)} placeholder={"Built Not Bought | vintage garage sign with wrench and pistons\nSunday Driver | retro road trip badge with winding road"} />
+              <Field label="Designs to make (one per line)" hint='"Phrase | artwork concept", e.g. "Running on Coffee and Chaos | retro coffee cup with steam swirls". Use "(no text)" for illustration-only. Brand names, characters and logos are blocked.'>
+                <Textarea rows={Math.min(14, Math.max(5, customLines.length + 1))} value={custom} onChange={(e) => setCustom(e.target.value)} placeholder={"Built Not Bought | vintage garage sign with wrench and pistons\nSunday Driver | retro road trip badge with winding road"} />
               </Field>
             </div>
           </Card>
           <Card className="h-fit">
-            <CardHeader title="2. Product" />
+            <CardHeader title="2. Products" description="Each design becomes a separate listing for every product you pick." />
             <div className="space-y-4 p-5 pt-0">
-              <Field label="Product type">
-                <Select value={productType} onChange={(e) => setProductType(e.target.value as ProductType)}>{PRODUCT_TYPES.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</Select>
-              </Field>
-              <Field label="Placement">
-                <Select value={placement} onChange={(e) => setPlacement(e.target.value as PrintPlacement)}>{placements.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</Select>
-              </Field>
+              <div className="flex flex-wrap gap-1.5">
+                {PRODUCT_TYPES.map((p) => (
+                  <button key={p.id} type="button" onClick={() => toggleType(p.id)} aria-pressed={productTypes.includes(p.id)} className={cn("rounded-lg border px-3 py-1.5 text-xs font-medium", productTypes.includes(p.id) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-zinc-200 text-zinc-600 hover:border-zinc-300")}>
+                    {p.label}{printify && !hasTemplate(p.id) && <span className="ml-1 text-zinc-400" title="No Printify template yet">·</span>}
+                  </button>
+                ))}
+              </div>
+              {groups.length === 2 && <p className="text-xs text-zinc-500">Tumblers and mouse pads need wide artwork, so each idea gets one wide design and one upright design, each re-used across its products.</p>}
+              {chosen.includes("tumbler") && (
+                <Field label="Tumbler placement">
+                  <Select value={tumblerPlacement} onChange={(e) => setTumblerPlacement(e.target.value as PrintPlacement)}>{TUMBLER_PLACEMENTS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</Select>
+                </Field>
+              )}
+              {chosen.some((pt) => APPAREL.includes(pt)) && (
+                <Field label="Apparel placement">
+                  <Select value={apparelPlacement} onChange={(e) => setApparelPlacement(e.target.value as PrintPlacement)}>{APPAREL_PLACEMENTS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</Select>
+                </Field>
+              )}
               <Field label="Variations per idea" hint="You pick the best one of each. More variations cost more.">
                 <Select value={variations} onChange={(e) => setVariations(Number(e.target.value))}>{[1, 2, 3].map((n) => <option key={n} value={n}>{n}</option>)}</Select>
               </Field>
-              {printify && !hasTemplate && <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">No Printify template for {product.toLowerCase()}s yet. Choose one in <Link href="/settings" className="underline">Settings → Integrations</Link> before the Printify step.</p>}
+              {printify && missingTemplates.length > 0 && <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">No Printify template for {missingTemplates.map((pt) => labelFor(PRODUCT_TYPES, pt).toLowerCase()).join(", ")} yet. Choose one in <Link href="/settings" className="underline">Settings → Integrations</Link> before the Printify step.</p>}
               <div className="rounded-xl bg-zinc-50 p-3 text-xs text-zinc-600">
-                <strong>{total}</strong> idea{total === 1 ? "" : "s"} × {variations} = <strong>{total * variations}</strong> image{total * variations === 1 ? "" : "s"}{aiLive ? " from OpenAI (billed to your account)" : " from the built-in simulator"}.
+                <strong>{total}</strong> idea{total === 1 ? "" : "s"}{groups.length > 1 ? " × 2 artwork shapes" : ""} × {variations} = <strong>{images}</strong> image{images === 1 ? "" : "s"}{aiLive ? " from OpenAI (billed to your account)" : " from the built-in simulator"}.
+                {chosen.length > 0 && total > 0 && <> Makes <strong>{total * chosen.length}</strong> listings ({productNames.join(", ")}).</>}
               </div>
-              <Button className="w-full" disabled={!total} onClick={start}><Wand2 className="size-4" />Create {total || ""} designs</Button>
+              <Button className="w-full" disabled={!total || !chosen.length} onClick={start}><Wand2 className="size-4" />Create {total ? total * groups.length : ""} designs</Button>
             </div>
           </Card>
         </div>
@@ -238,7 +325,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
         <>
           <Card className="sticky top-2 z-10 mb-5 flex flex-col gap-3 p-4 lg:flex-row lg:items-center">
             <div className="flex flex-1 flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-600">
-              <span><strong>{items.length}</strong> {product.toLowerCase()}s</span>
+              <span><strong>{items.length + items.reduce((n, i) => n + (i.shareWith?.length ?? 0), 0)}</strong> listings</span>
               <span>{count(["review"])} to review</span>
               <span>{count(["approved"])} approved</span>
               <span>{count(["listed"])} listings to check</span>
@@ -250,11 +337,12 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
               {count("review") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "approve"} onClick={approveAll}><CheckCircle2 className="size-4" />Approve {count("review")} designs</Button>}
               {count("approved") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "listings"} onClick={writeListings}><Sparkles className="size-4" />Write {count("approved")} listings</Button>}
               {count("listed") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "review"} onClick={() => markReviewed(itemsRef.current.filter((i) => i.status === "listed"))}><CheckCircle2 className="size-4" />I&apos;ve read them: mark {count("listed")} reviewed</Button>}
-              {count("reviewed") > 0 && printify?.ready && hasTemplate && <Button size="sm" disabled={!!busy} loading={busy === "printify"} onClick={sendToPrintify}><Send className="size-4" />Send {count("reviewed")} to Printify</Button>}
+              {sendable > 0 && printify?.ready && <Button size="sm" disabled={!!busy} loading={busy === "printify"} onClick={sendToPrintify}><Send className="size-4" />Send {sendable} to Printify</Button>}
               {count("sent") > 0 && <Link href="/launch" className={buttonClass("dark", "sm")}><Rocket className="size-4" />Publish in Launch Center</Link>}
             </div>
           </Card>
-          {count("review") > 0 && <p className="mb-3 text-xs text-zinc-500">Pick the best variation for each, remove the ones you don&apos;t want or regenerate them, then approve. Only approved designs get listings.</p>}
+          {count("review") > 0 && <p className="mb-3 text-xs text-zinc-500">Pick the best variation for each, remove the ones you don&apos;t want or regenerate them, then approve. Only approved designs get listings. Approving also copies the art to the other products listed on its card.</p>}
+          {printify && missingTemplates.length > 0 && count("reviewed") > 0 && <p className="mb-3 rounded-xl bg-amber-50 p-3 text-xs text-amber-800">Choose a Printify template for {missingTemplates.map((pt) => labelFor(PRODUCT_TYPES, pt).toLowerCase()).join(", ")} in <Link href="/settings" className="underline">Settings → Integrations</Link> to send those.</p>}
 
           <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
             {items.map((it) => (
@@ -278,6 +366,10 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
                 )}
                 <div className="flex flex-1 flex-col gap-2 p-4">
                   <p className="font-medium">{it.title}</p>
+                  <div className="flex flex-wrap items-center gap-1 text-xs text-zinc-500">
+                    <Badge tone="neutral">{labelFor(PRODUCT_TYPES, it.productType)}</Badge>
+                    {!!it.shareWith?.length && <span>+ also on {it.shareWith.map((pt) => labelFor(PRODUCT_TYPES, pt)).join(", ")} when approved</span>}
+                  </div>
                   {it.error && <p className="rounded-lg bg-red-50 p-2 text-xs text-red-700">{it.error}</p>}
                   {it.listing && (
                     <div className="space-y-2">
@@ -291,6 +383,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
                       <Button size="sm" variant="secondary" disabled={!!busy && busy !== "designs"} onClick={async () => { await Promise.all(it.designs.map((d) => api(`/api/designs/${d.id}`, { method: "DELETE" }).catch(() => undefined))); patch(it.key, { designs: [], designId: undefined }); void runDesigns([it]); }}><RefreshCw className="size-3.5" />Regenerate</Button>
                     )}
                     {it.status === "listed" && <Button size="sm" variant="secondary" onClick={() => markReviewed([it])}>Mark reviewed</Button>}
+                    {["approved", "listed", "reviewed", "sent"].includes(it.status) && !!it.shareWith?.length && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => shareArtwork(it)}><RefreshCw className="size-3.5" />Retry copies</Button>}
                     {it.designId && it.status !== "designing" && <Link href={`/designs/${it.designId}`} className={buttonClass("ghost", "sm")}>Open</Link>}
                     {["review", "error", "queued", "approved", "listed"].includes(it.status) && <Button size="sm" variant="ghost" onClick={() => remove(it)} aria-label="Remove from batch"><Trash2 className="size-3.5" /></Button>}
                   </div>

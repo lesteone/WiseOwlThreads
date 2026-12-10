@@ -2,7 +2,7 @@ import "server-only";
 import { describeAIError, getAIProvider } from "../ai";
 import { checkPromptSafety } from "../ai/safety";
 import type { Repository } from "../db";
-import type { Design, DesignBrief } from "../types";
+import { PRODUCT_TYPES, type Design, type DesignBrief, type PrintPlacement, type ProductType } from "../types";
 import { nowISO, uid } from "../utils";
 import { completeStep, ensureWorkflow, getWorkflowForDesign } from "./workflow";
 
@@ -82,4 +82,35 @@ export async function deleteDesign(repo: Repository, id: string) {
     repo.deleteImage(design.imageUrl).catch(() => undefined),
   ]);
   return repo.designs.remove(id);
+}
+
+/**
+ * Re-uses an approved design's artwork for another product (e.g. the same
+ * apparel art on a tank top). Creates a separate, approved design record with
+ * its own copy of the image, so it gets its own listing, workflow and Printify
+ * product, and deleting one never removes the other's artwork.
+ */
+export async function copyDesignForProduct(repo: Repository, id: string, productType: ProductType, placement?: PrintPlacement) {
+  const src = await repo.designs.get(id);
+  if (!src) throw new UserFacingError("Design not found", 404);
+  if (src.status !== "approved") throw new UserFacingError("Approve the design before re-using it on other products.");
+  const { readArtwork } = await import("./artwork");
+  const data = await readArtwork(src);
+  const newId = uid("dsn");
+  const imageUrl = await repo.saveImage(`${newId}.${src.format}`, data, src.format === "svg" ? "image/svg+xml" : "image/png");
+  const label = PRODUCT_TYPES.find((p) => p.id === productType)?.label ?? productType;
+  const base = src.name.replace(/ · v\d+$/, "");
+  const now = nowISO();
+  const copy: Design = {
+    ...src,
+    id: newId,
+    name: `${base} · ${label}`.slice(0, 120),
+    brief: { ...src.brief, productType, placement: placement ?? src.brief.placement },
+    imageUrl,
+    status: "draft",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await repo.designs.insertMany([copy]);
+  return updateDesign(repo, newId, { status: "approved" });
 }
