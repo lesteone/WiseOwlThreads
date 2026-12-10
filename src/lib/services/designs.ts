@@ -38,7 +38,8 @@ export async function generateDesigns(
     images = await ai.generateArtwork(brief, {
       count: Math.min(Math.max(input.count, 1), 6),
       quality: settings.image.quality,
-      size: settings.image.size,
+      // Tumblers and mouse pads print on wide, landscape areas.
+      size: brief.productType === "tumbler" || brief.productType === "mousepad" ? "1536x1024" : settings.image.size,
       transparent: settings.image.transparent,
       refinement: input.refinement,
     });

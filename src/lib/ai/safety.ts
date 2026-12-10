@@ -8,6 +8,13 @@ const BLOCKED_TERMS = [
   "nike", "adidas", "supreme", "gucci", "louis vuitton", "chanel", "coca-cola", "coca cola", "pepsi", "starbucks",
   "harley-davidson", "harley davidson", "nfl", "nba", "mlb", "nhl", "ncaa", "olympic", "apple logo", "ferrari", "jordan brand",
   "carhartt", "yeti", "stanley cup", "patagonia",
+  // vehicles: brand names, model names and badges are trademarks
+  "bmw", "bimmer", "m power", "mercedes", "benz", "amg", "audi", "porsche", "volkswagen", "vw", "toyota", "supra", "lexus",
+  "honda", "acura", "nissan", "gt-r", "subaru", "wrx", "mazda", "miata", "mitsubishi", "lancer",
+  "ford", "mustang", "bronco", "chevrolet", "chevy", "corvette", "camaro", "dodge", "mopar", "hemi",
+  "jeep", "ram trucks", "tesla", "lamborghini", "maserati", "bugatti", "mclaren", "aston martin", "bentley", "rolls-royce",
+  "land rover", "range rover", "mini cooper", "volvo", "kia", "hyundai", "ducati", "kawasaki", "yamaha", "suzuki",
+  "e30", "e36", "e46", "e90", "e92", "f80", "f82", "f87", "g80", "g82", "m3", "m4", "m5",
   // entertainment
   "disney", "mickey", "minnie", "pixar", "marvel", "spider-man", "spiderman", "avengers", "batman", "superman", "dc comics",
   "star wars", "jedi", "darth vader", "yoda", "pokemon", "pikachu", "hello kitty", "sanrio", "nintendo", "mario", "zelda",

@@ -111,6 +111,16 @@ export async function listProducts(shopId: number, limit = 50): Promise<Printify
 
 export const getProduct = (shopId: number, productId: string) => call<PrintifyProduct>(`/shops/${shopId}/products/${encodeURIComponent(productId)}.json`);
 
+/** Print area sizes (px) per position for a blueprint + print provider, from the first variant that lists them. */
+export async function getPrintAreaSizes(blueprintId: number, printProviderId: number): Promise<Record<string, { width: number; height: number }>> {
+  const r = await call<{ variants: { placeholders?: { position: string; width: number; height: number }[] }[] }>(
+    `/catalog/blueprints/${blueprintId}/print_providers/${printProviderId}/variants.json`,
+  );
+  const out: Record<string, { width: number; height: number }> = {};
+  for (const v of r.variants) for (const p of v.placeholders ?? []) out[p.position] ??= { width: p.width, height: p.height };
+  return out;
+}
+
 export const getBlueprint = (id: number) => call<{ id: number; title: string; brand?: string; model?: string }>(`/catalog/blueprints/${id}.json`);
 
 /** Upload artwork to the Printify media library, either from a public URL or as base64 contents. */

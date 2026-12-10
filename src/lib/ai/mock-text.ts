@@ -56,7 +56,7 @@ export function mockListing(design: Design, template: ListingTemplate, settings:
   const baseTags = [
     `${niche} ${isApparel ? "shirt" : productLower}`, `${niche} gift`, `${style} ${isApparel ? "shirt" : "gift"}`, `${phrase}`.slice(0, 20), isApparel ? "graphic tee" : productLower, isApparel ? "unisex shirt" : "unique gift",
     `gift for ${audience.split(" ")[0]}`, `${b.style.replace("-", " ")} ${isApparel ? "tee" : "gift"}`, "funny gift", isApparel ? "trendy shirt" : "gift for her",
-    `${niche} lover`, "birthday gift", "original design", "aesthetic shirt", "comfort tee",
+    `${niche} lover`, "birthday gift", "original design", isApparel ? "aesthetic shirt" : `${productLower} gift`, isApparel ? "comfort tee" : "gift idea",
   ];
   const etsyTags = Array.from(new Set(baseTags.map(clampTag).filter((t) => t.length > 2))).slice(0, 13);
   while (etsyTags.length < 13) etsyTags.push(clampTag(`${niche} ${etsyTags.length}`));

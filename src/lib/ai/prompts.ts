@@ -21,7 +21,11 @@ export function buildImagePrompt(brief: DesignBrief, refinement?: string): strin
   const product = labelFor(PRODUCT_TYPES, brief.productType);
   const placement = labelFor(PRINT_PLACEMENTS, brief.placement);
   const parts = [
-    `Original apparel graphic for a ${product.toLowerCase()} (${placement.toLowerCase()} print).`,
+    brief.productType === "tumbler"
+      ? `Original graphic for a 20oz sublimation tumbler (${placement.toLowerCase()} print). Wide horizontal composition that reads well when curved around a cup; keep text and key elements in the middle 60%, nothing important near the left/right edges where the wrap seam is.`
+      : brief.productType === "mousepad"
+        ? "Original graphic for a rectangular mouse pad / desk mat. Wide horizontal composition."
+        : `Original apparel graphic for a ${product.toLowerCase()} (${placement.toLowerCase()} print).`,
     `Concept: ${brief.concept}.`,
     brief.text ? `Include this exact text, spelled correctly: "${brief.text}".` : "No text.",
     brief.niche && `Niche: ${brief.niche}.`,
@@ -29,7 +33,9 @@ export function buildImagePrompt(brief: DesignBrief, refinement?: string): strin
     `Style: ${labelFor(DESIGN_STYLES, brief.style)} — ${STYLE_GUIDANCE[brief.style] ?? ""}.`,
     brief.palette.length ? `Color palette: ${brief.palette.join(", ")}.` : "",
     `Complexity: ${brief.complexity}.`,
-    "Isolated design on a fully transparent background, no garment, no mockup, no background scene, centered with clean edges, crisp vector-like shapes suitable for DTG and screen printing.",
+    brief.productType === "tumbler" || brief.productType === "mousepad"
+      ? "Isolated design on a fully transparent background, no cup or product mockup, no background scene, crisp clean shapes and bold readable text suitable for sublimation printing."
+      : "Isolated design on a fully transparent background, no garment, no mockup, no background scene, centered with clean edges, crisp vector-like shapes suitable for DTG and screen printing.",
     IP_SAFETY_INSTRUCTIONS,
     brief.instructions && `Additional instructions: ${brief.instructions}`,
     refinement && `Refinement: ${refinement}`,

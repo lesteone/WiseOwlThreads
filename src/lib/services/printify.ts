@@ -3,6 +3,7 @@ import { config, isPrintifyEnabled } from "../config";
 import type { Repository } from "../db";
 import {
   createProduct,
+  getPrintAreaSizes,
   getProduct,
   publishProduct,
   uploadImage,
@@ -17,12 +18,26 @@ import { UserFacingError } from "./designs";
 
 const PRINTIFY_STEP: WorkflowStepKey = "etsy_draft";
 
-/** Where the artwork goes inside the template's print area (Printify uses 0–1 coordinates). */
-function placementFor(placement: PrintPlacement, positions: string[]) {
+type AreaSizes = Record<string, { width: number; height: number }>;
+type ImageSize = { width: number; height: number };
+
+/**
+ * Where the artwork goes inside the template's print area. Printify uses 0–1
+ * coordinates and `scale` relative to the print area's WIDTH, so the scale is
+ * chosen to fit the whole image ("contain") — otherwise a tall design on a
+ * wide tumbler wrap would be cropped top and bottom.
+ */
+function placementFor(placement: PrintPlacement, positions: string[], areas: AreaSizes = {}, image?: ImageSize) {
   const want = placement === "full-back" ? "back" : placement === "sleeve" ? (positions.find((p) => p.includes("sleeve")) ?? "front") : "front";
   const position = positions.includes(want) ? want : positions.includes("front") ? "front" : positions[0];
-  if (placement === "left-chest" && position === "front") return { position, x: 0.72, y: 0.22, scale: 0.3, angle: 0 };
-  return { position, x: 0.5, y: 0.5, scale: 1, angle: 0 };
+  const area = areas[position];
+  let contain = 1;
+  if (area && image && image.width > 0 && image.height > 0) contain = Math.min(1, (area.height / area.width) / (image.height / image.width));
+  if (placement === "left-chest" && position === "front") return { position, x: 0.72, y: 0.22, scale: Math.min(0.3, contain), angle: 0 };
+  // A wide wrap area (tumbler) with a non-wrap design: keep it on the front side, not around the whole cup.
+  const wrapArea = area && area.width > area.height * 1.2;
+  const scale = wrapArea && placement !== "wrap" && placement !== "full-surface" ? Math.min(contain, 0.6) : contain;
+  return { position, x: 0.5, y: 0.5, scale: Math.round(scale * 1000) / 1000, angle: 0 };
 }
 
 /** Branding placements (custom neck/inside labels) carry over from the template; all other template artwork is dropped. */
@@ -33,13 +48,13 @@ const isLabelPosition = (position: string) => /neck|label|tag/i.test(position);
  * images (your brand label), the target placement gets the new artwork, and
  * the template's own design artwork (front/back/sleeves) is NOT copied.
  */
-export function buildPrintAreas(template: PrintifyProduct, imageId: string, placement: PrintPlacement): CreateProductInput["print_areas"] {
+export function buildPrintAreas(template: PrintifyProduct, imageId: string, placement: PrintPlacement, areaSizes: AreaSizes = {}, image?: ImageSize): CreateProductInput["print_areas"] {
   const areas: PrintifyPrintArea[] = template.print_areas.length
     ? template.print_areas
     : [{ variant_ids: template.variants.map((v) => v.id), placeholders: [{ position: "front", images: [] }] }];
   return areas.map((area) => {
     const positions = area.placeholders.map((p) => p.position);
-    const target = placementFor(placement, positions.length ? positions : ["front"]);
+    const target = placementFor(placement, positions.length ? positions : ["front"], areaSizes, image);
     const placeholders = area.placeholders
       .filter((p) => p.position !== target.position && isLabelPosition(p.position))
       .map((p) => ({ position: p.position, images: p.images.map(({ id, x, y, scale, angle }) => ({ id, x, y, scale, angle })) }))
@@ -105,6 +120,7 @@ export async function createPrintifyDraft(repo: Repository, workflowId: string, 
   if (!templateId) throw new UserFacingError(`Pick a Printify template product for ${PRODUCT_TYPES.find((p) => p.id === productType)?.label ?? productType} in Settings → Integrations.`);
 
   const template = await getProduct(shopId, templateId);
+  const areaSizes = await getPrintAreaSizes(template.blueprint_id, template.print_provider_id).catch(() => ({}));
   const png = await artworkAsPng(design as Design);
   const upload = await uploadImage(`${slugify(design.name) || "design"}-${design.id}.png`, { contents: png });
 
@@ -117,7 +133,7 @@ export async function createPrintifyDraft(repo: Repository, workflowId: string, 
     blueprint_id: template.blueprint_id,
     print_provider_id: template.print_provider_id,
     variants: buildVariants(template, price),
-    print_areas: buildPrintAreas(template, upload.id, design.brief.placement),
+    print_areas: buildPrintAreas(template, upload.id, design.brief.placement, areaSizes, { width: upload.width || design.width, height: upload.height || design.height }),
   });
 
   const ref: PrintifyRef = {
@@ -128,8 +144,17 @@ export async function createPrintifyDraft(repo: Repository, workflowId: string, 
     previewUrl: product.images?.find((i) => i.is_default)?.src ?? product.images?.[0]?.src ?? null,
     publishedAt: null,
   };
-  const steps = wf.steps.map((s) => (s.key === PRINTIFY_STEP ? { ...s, status: "complete" as const, approvedAt: nowISO(), ref } : s));
-  return repo.workflows.update(wf.id, { steps, listingId: listing!.id, updatedAt: nowISO() });
+  const now = nowISO();
+  // Uploading to Printify is the artwork export, and Printify renders the product mockups.
+  const viaPrintify = new Set<WorkflowStepKey>(["artwork_exported", "mockups_created"]);
+  const steps = wf.steps.map((s) =>
+    s.key === PRINTIFY_STEP
+      ? { ...s, status: "complete" as const, approvedAt: now, ref }
+      : viaPrintify.has(s.key) && s.status !== "complete"
+        ? { ...s, status: "complete" as const, approvedAt: now, note: "Done via Printify" }
+        : s,
+  );
+  return repo.workflows.update(wf.id, { steps, listingId: listing!.id, updatedAt: now });
 }
 
 /**
