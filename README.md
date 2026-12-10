@@ -40,7 +40,7 @@ To start over with fresh sample data, run `npm run db:reset-local` and then rest
 
 What changes once the key is set:
 
-- **Design Studio** calls the OpenAI Images API (`OPENAI_IMAGE_MODEL`, default `gpt-image-1`, falling back automatically if a model is unavailable) with `background: "transparent"` and PNG output. Each variation is a separate request.
+- **Design Studio** calls the OpenAI Images API (`OPENAI_IMAGE_MODEL`, default `gpt-image-2`; if a model is unavailable it falls back, then picks one from the models your key can see) with `background: "transparent"` and PNG output. Each variation is a separate request.
 - **Listing Builder** and **Trend Radar → Generate ideas** call `OPENAI_TEXT_MODEL` (default `gpt-4.1-mini`, with the same fallback) in JSON mode. Responses are validated with Zod before they are saved.
 - AI trend ideas are labelled **AI brainstorm · unverified**. The model has no live sales or search data, so the scores are judgement only.
 

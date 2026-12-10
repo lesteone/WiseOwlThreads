@@ -146,7 +146,7 @@ export const TrendSchema = z
  * configured model doesn't exist (or the account can't use it), try these in
  * order and remember the first one that works for the life of the server.
  */
-const IMAGE_FALLBACKS = ["gpt-image-1", "gpt-image-1-mini", "gpt-image-1.5"];
+const IMAGE_FALLBACKS = ["gpt-image-2", "gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"];
 const TEXT_FALLBACKS = ["gpt-4.1-mini", "gpt-4o-mini", "gpt-4.1", "gpt-4o"];
 const workingModel: { image?: string; text?: string } = {};
 
@@ -158,18 +158,38 @@ function isModelUnavailable(err: unknown) {
 
 export class ModelAccessError extends Error {}
 
-/** After every candidate failed: ask the API which models this key can actually use, and say so. */
-async function explainNoModel(client: OpenAI, kind: "image" | "text", tried: string[], lastErr: unknown): Promise<never> {
-  let available: string[] = [];
+async function listModels(client: OpenAI): Promise<string[]> {
+  const ids: string[] = [];
   try {
-    for await (const m of client.models.list()) available.push(m.id);
+    for await (const m of client.models.list()) ids.push(m.id);
   } catch {
-    available = [];
+    /* listing can be disallowed for restricted keys */
   }
+  return ids;
+}
+
+/**
+ * Models this key can see for the given kind, best first: plain stable names
+ * (e.g. "gpt-image-2") before dated snapshots and named variants, newest
+ * version first; text prefers "mini" models (cheap and fast for JSON copy).
+ */
+export function rankDiscovered(ids: string[], kind: "image" | "text"): string[] {
+  const version = (id: string) => Number(id.match(/(\d+(?:\.\d+)?)/)?.[1] ?? 0);
+  if (kind === "image") {
+    const imgs = ids.filter((id) => /^gpt-image-/i.test(id));
+    const plain = imgs.filter((id) => /^gpt-image-\d+(\.\d+)?$/i.test(id)).sort((a, b) => version(b) - version(a));
+    const mini = imgs.filter((id) => /^gpt-image-\d+(\.\d+)?-mini$/i.test(id)).sort((a, b) => version(b) - version(a));
+    const rest = imgs.filter((id) => !plain.includes(id) && !mini.includes(id) && !/\d{4}-\d{2}-\d{2}/.test(id)).sort((a, b) => version(b) - version(a));
+    return [...plain, ...mini, ...rest];
+  }
+  const text = ids.filter((id) => /^gpt-\d/i.test(id) && !/image|audio|realtime|tts|transcribe|search|codex|\d{4}-\d{2}-\d{2}/i.test(id));
+  return [...text.filter((id) => /mini$/i.test(id)), ...text.filter((id) => !/mini|nano/i.test(id))].sort((a, b) => Number(/mini$/.test(b)) - Number(/mini$/.test(a)) || version(b) - version(a));
+}
+
+function noModelError(kind: "image" | "text", tried: string[], available: string[]) {
   const relevant = available.filter((id) => (kind === "image" ? /image|dall-e/i.test(id) : /^(gpt|o\d)/i.test(id) && !/image|audio|realtime|tts|transcribe|search/i.test(id))).sort();
-  const detail = lastErr instanceof Error ? lastErr.message : String(lastErr);
-  console.error(`[ai] no usable ${kind} model. Tried ${tried.join(", ")}. Key can list ${available.length} models; ${kind}-capable: ${relevant.join(", ") || "none"}. Last error: ${detail}`);
-  throw new ModelAccessError(
+  console.error(`[ai] no usable ${kind} model. Tried ${tried.join(", ")}. Key can list ${available.length} models; ${kind}-capable: ${relevant.join(", ") || "none"}.`);
+  return new ModelAccessError(
     kind === "image"
       ? relevant.length
         ? `Your OpenAI key can't use ${tried.join(" / ")}. Image models it can see: ${relevant.join(", ")}. Set OPENAI_IMAGE_MODEL in Vercel to one of those and redeploy.`
@@ -178,23 +198,35 @@ async function explainNoModel(client: OpenAI, kind: "image" | "text", tried: str
   );
 }
 
+/**
+ * Tries the remembered/configured model, then known fallbacks, then models the
+ * key itself lists. The first that works is remembered for this server instance.
+ */
 async function withModelFallback<T>(client: OpenAI, kind: "image" | "text", configured: string, fallbacks: string[], run: (model: string) => Promise<T>): Promise<T> {
-  const candidates = Array.from(new Set([workingModel[kind] ?? configured, configured, ...fallbacks]));
-  let lastErr: unknown;
-  for (const model of candidates) {
-    try {
-      const out = await run(model);
-      if (workingModel[kind] !== model) {
-        if (model !== configured) console.warn(`[ai] ${kind} model "${configured}" unavailable; using "${model}". Set OPENAI_${kind.toUpperCase()}_MODEL to silence this.`);
-        workingModel[kind] = model;
+  const tried = new Set<string>();
+  const attempt = async (models: string[]): Promise<{ ok: true; out: T } | { ok: false }> => {
+    for (const model of models) {
+      if (tried.has(model)) continue;
+      tried.add(model);
+      try {
+        const out = await run(model);
+        if (workingModel[kind] !== model) {
+          if (model !== configured) console.warn(`[ai] ${kind} model "${configured}" unavailable; using "${model}". Set OPENAI_${kind.toUpperCase()}_MODEL=${model} to skip the search.`);
+          workingModel[kind] = model;
+        }
+        return { ok: true, out };
+      } catch (e) {
+        if (!isModelUnavailable(e)) throw e;
       }
-      return out;
-    } catch (e) {
-      if (!isModelUnavailable(e)) throw e;
-      lastErr = e;
     }
-  }
-  return explainNoModel(client, kind, candidates, lastErr);
+    return { ok: false };
+  };
+  const first = await attempt([workingModel[kind] ?? configured, configured, ...fallbacks]);
+  if (first.ok) return first.out;
+  const available = await listModels(client);
+  const second = await attempt(rankDiscovered(available, kind).slice(0, 4));
+  if (second.ok) return second.out;
+  throw noModelError(kind, [...tried], available);
 }
 
 function openaiProvider(): AIProvider {

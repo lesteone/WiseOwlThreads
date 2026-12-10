@@ -7,7 +7,7 @@ const env = (k: string) => (process.env[k] ?? "").trim();
 export const config = {
   openai: {
     apiKey: env("OPENAI_API_KEY"),
-    imageModel: env("OPENAI_IMAGE_MODEL") || "gpt-image-1",
+    imageModel: env("OPENAI_IMAGE_MODEL") || "gpt-image-2",
     textModel: env("OPENAI_TEXT_MODEL") || "gpt-4.1-mini",
   },
   forceMockAI: env("AI_FORCE_MOCK") === "true",
