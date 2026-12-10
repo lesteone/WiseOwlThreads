@@ -43,7 +43,7 @@ export default async function ShopPage({ searchParams }: { searchParams: SP }) {
             <EmptyState
               icon={<Store className="size-5" />}
               title="Connect your Etsy shop"
-              description="Sign in with Etsy to give MerchFlow read-only access to your listings, drafts and orders. MerchFlow can't change anything in your shop."
+              description="Sign in with Etsy so MerchFlow can see your listings, drafts and orders. It only changes a listing (deactivating it) when you ask it to."
               action={<a href="/api/integrations/etsy/connect" className={buttonClass("primary")}>Connect Etsy shop</a>}
             />
           )

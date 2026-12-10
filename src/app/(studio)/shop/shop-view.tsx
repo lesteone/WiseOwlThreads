@@ -1,5 +1,5 @@
 "use client";
-import { CheckCircle2, ExternalLink, Eye, Heart, Link2Off, RefreshCw, ShoppingBag, Star, Store } from "lucide-react";
+import { AlertTriangle, CheckCircle2, EyeOff, ExternalLink, Eye, Heart, Link2Off, RefreshCw, ShoppingBag, Star, Store } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Badge, type BadgeTone } from "@/components/ui/badge";
@@ -29,11 +29,37 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
   const [sort, setSort] = useState<SortKey>(data.sales ? "sold" : "views");
   const [state, setState] = useState("all");
   const [busy, setBusy] = useState(false);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [deactivating, setDeactivating] = useState(false);
   const { shop, sales, connection } = data;
   const fmt = (n: number, currency = shop.currency) => new Intl.NumberFormat("en-US", { style: "currency", currency }).format(n);
 
-  const states = useMemo(() => ["all", ...Array.from(new Set(data.listings.map((l) => l.state)))], [data.listings]);
-  const rows = useMemo(() => data.listings.filter((l) => state === "all" || l.state === state).sort(SORTS[sort].fn), [data.listings, state, sort]);
+  const orphans = data.listings.filter((l) => l.state === "active" && l.printify === "not_linked");
+  const states = useMemo(() => ["all", ...Array.from(new Set(data.listings.map((l) => l.state))), ...(orphans.length ? ["not_in_printify"] : [])], [data.listings, orphans.length]);
+  const inState = (l: ShopListingRow, s: string) => s === "all" || (s === "not_in_printify" ? l.state === "active" && l.printify === "not_linked" : l.state === s);
+  const rows = useMemo(() => data.listings.filter((l) => inState(l, state)).sort(SORTS[sort].fn), [data.listings, state, sort]);
+  const selectable = connection.connected;
+  const togglePick = (id: number) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+
+  async function deactivate() {
+    const chosen = data.listings.filter((l) => picked.has(l.id));
+    if (!chosen.length) return;
+    const list = chosen.map((l) => `• ${l.title.slice(0, 70)}`).join("\n");
+    if (!confirm(`Deactivate ${chosen.length} listing${chosen.length > 1 ? "s" : ""} on Etsy?\n\n${list}\n\nThey'll be hidden from buyers right away. They stay in Etsy Shop Manager (Inactive) with their photos and reviews, and you can reactivate them there (Etsy charges its usual listing fee to renew).`)) return;
+    setDeactivating(true);
+    try {
+      const r = await api<{ results: { id: number; ok: boolean; error?: string }[] }>("/api/integrations/etsy/listings", { method: "POST", body: { action: "deactivate", listingIds: chosen.map((l) => l.id), confirm: true } });
+      const ok = r.results.filter((x) => x.ok).length;
+      const failed = r.results.filter((x) => !x.ok);
+      toast(failed.length ? `Deactivated ${ok}; ${failed.length} failed: ${failed[0].error}` : `Deactivated ${ok} listing${ok === 1 ? "" : "s"} on Etsy`, failed.length ? "error" : "success");
+      setPicked(new Set());
+      router.refresh();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setDeactivating(false);
+    }
+  }
   const totalViews = data.listings.filter((l) => l.state === "active").reduce((s, l) => s + l.views, 0);
   const topSellers = sales ? [...data.listings].filter((l) => (l.unitsSold ?? 0) > 0).sort((a, b) => (b.sales ?? 0) - (a.sales ?? 0)).slice(0, 5) : [];
   const maxWeek = sales ? Math.max(1, ...sales.weekly.map((w) => w.sales)) : 1;
@@ -58,7 +84,7 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
       <PageHeader
         eyebrow="Etsy"
         title={shop.name}
-        description={connection.connected ? `Connected ${connection.connectedAt ? timeAgo(connection.connectedAt) : ""} · read-only · updated ${timeAgo(data.fetchedAt)}` : "Public shop data. Connect to add orders, sales and drafts."}
+        description={connection.connected ? `Connected ${connection.connectedAt ? timeAgo(connection.connectedAt) : ""} · updated ${timeAgo(data.fetchedAt)}` : "Public shop data. Connect to add orders, sales and drafts."}
         actions={
           <>
             <Button variant="secondary" onClick={() => router.refresh()}><RefreshCw className="size-4" />Refresh</Button>
@@ -72,7 +98,18 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
         }
       />
 
-      {justConnected && connection.connected && <Card className="mb-5 flex items-center gap-2 border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800"><CheckCircle2 className="size-4" />Your Etsy shop is connected. MerchFlow has read-only access.</Card>}
+      {justConnected && connection.connected && <Card className="mb-5 flex items-center gap-2 border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800"><CheckCircle2 className="size-4" />Your Etsy shop is connected. MerchFlow reads your shop and only changes a listing when you ask it to.</Card>}
+      {orphans.length > 0 && (
+        <Card className="mb-5 flex flex-col gap-3 border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 sm:flex-row sm:items-center">
+          <AlertTriangle className="size-4 shrink-0" />
+          <p className="flex-1">{orphans.length} active listing{orphans.length > 1 ? "s aren't" : " isn't"} linked to a product in your Printify shop, so Printify won&apos;t fulfil orders for {orphans.length > 1 ? "them" : "it"}.</p>
+          {connection.connected ? (
+            <Button variant="secondary" onClick={() => { setState("not_in_printify"); setPicked(new Set(orphans.map((l) => l.id))); }}>Review and select them</Button>
+          ) : (
+            <a href="/api/integrations/etsy/connect" className={buttonClass("secondary")}>Connect Etsy to deactivate them</a>
+          )}
+        </Card>
+      )}
       {error && <Card className="mb-5 border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</Card>}
       {connection.needsReconnect && <Card className="mb-5 border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">Etsy access expired or was revoked. Reconnect to see orders and sales again.</Card>}
       {shop.onVacation && <Card className="mb-5 border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">Your shop is in vacation mode.</Card>}
@@ -132,7 +169,7 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
           <ShoppingBag className="size-5 shrink-0 text-brand-600" />
           <div className="flex-1 text-zinc-600">
             <p className="font-medium text-zinc-900">See orders, sales and drafts</p>
-            <p>Connect your Etsy shop (read-only). First add this callback URL to your Etsy app: <code className="select-all rounded bg-zinc-100 px-1.5 py-0.5 text-xs text-zinc-700">{callbackUrl}</code></p>
+            <p>Connect your Etsy shop. First add this callback URL to your Etsy app: <code className="select-all rounded bg-zinc-100 px-1.5 py-0.5 text-xs text-zinc-700">{callbackUrl}</code></p>
           </div>
           <a href="/api/integrations/etsy/connect" className={buttonClass("primary")}>Connect Etsy shop</a>
         </Card>
@@ -143,26 +180,35 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
           <div className="flex gap-1 overflow-x-auto rounded-xl bg-zinc-100 p-1 text-sm">
             {states.map((s) => (
               <button key={s} onClick={() => setState(s)} className={cn("whitespace-nowrap rounded-lg px-3 py-1.5 capitalize", state === s ? "bg-white font-medium shadow-sm" : "text-zinc-500")}>
-                {s.replace("_", " ")} <span className="text-zinc-400">{s === "all" ? data.listings.length : data.listings.filter((l) => l.state === s).length}</span>
+                {s === "not_in_printify" ? "Not in Printify" : s.replace("_", " ")} <span className="text-zinc-400">{data.listings.filter((l) => inState(l, s)).length}</span>
               </button>
             ))}
           </div>
+          <div className="flex items-center gap-2">
+          {selectable && picked.size > 0 && (connection.canEdit ? (
+            <Button variant="secondary" onClick={deactivate} loading={deactivating}><EyeOff className="size-4" />Deactivate selected ({picked.size})</Button>
+          ) : (
+            <a href="/api/integrations/etsy/connect" className={buttonClass("secondary")} title="MerchFlow needs one extra Etsy permission to deactivate listings"><Store className="size-4" />Reconnect Etsy to deactivate</a>
+          ))}
           <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className="h-9 rounded-xl border border-zinc-200 bg-white px-3 text-sm" aria-label="Sort listings">
             {(Object.keys(SORTS) as SortKey[]).filter((k) => k !== "sold" || sales).map((k) => <option key={k} value={k}>{SORTS[k].label}</option>)}
           </select>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[820px] text-sm">
             <thead className="border-b border-zinc-100 text-left text-xs text-zinc-500">
               <tr>
-                <th className="p-3 pl-4">Listing</th><th className="p-3">Status</th><th className="p-3 text-right">Price</th><th className="p-3 text-right">Views</th><th className="p-3 text-right">Favorites</th>
+                {selectable && <th className="w-8 p-3 pl-4"><span className="sr-only">Select</span></th>}
+                <th className="p-3 pl-4">Listing</th><th className="p-3">Status</th>{rows.some((l) => l.printify) && <th className="p-3">Printify</th>}<th className="p-3 text-right">Price</th><th className="p-3 text-right">Views</th><th className="p-3 text-right">Favorites</th>
                 {sales && <><th className="p-3 text-right">Sold · {sales.windowDays}d</th><th className="p-3 text-right">Sales · {sales.windowDays}d</th></>}
                 <th className="p-3">Updated</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
               {rows.map((l) => (
-                <tr key={l.id} className="hover:bg-zinc-50/60">
+                <tr key={l.id} className={cn("hover:bg-zinc-50/60", picked.has(l.id) && "bg-brand-50/50")}>
+                  {selectable && <td className="p-3 pl-4">{l.state === "active" && <input type="checkbox" checked={picked.has(l.id)} onChange={() => togglePick(l.id)} aria-label={`Select ${l.title}`} className="size-4 rounded border-zinc-300" />}</td>}
                   <td className="p-3 pl-4">
                     <a href={l.url} target="_blank" rel="noreferrer" className="flex items-center gap-3">
                       <Thumb src={l.image} />
@@ -170,6 +216,7 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
                     </a>
                   </td>
                   <td className="p-3"><Badge tone={STATE_TONE[l.state] ?? "neutral"}>{l.state.replace("_", " ")}</Badge></td>
+                  {rows.some((x) => x.printify) && <td className="p-3">{l.printify === "linked" ? <Badge tone="green">Linked</Badge> : l.printify === "not_linked" ? <Badge tone="amber" title="No product in your Printify shop is linked to this listing">Not linked</Badge> : null}</td>}
                   <td className="p-3 text-right tabular-nums">{fmt(l.price, l.currency)}</td>
                   <td className="p-3 text-right tabular-nums">{l.views.toLocaleString()}</td>
                   <td className="p-3 text-right tabular-nums">{l.favorites.toLocaleString()}</td>
@@ -177,7 +224,7 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
                   <td className="p-3 text-xs text-zinc-500">{formatDate(l.updatedAt)}</td>
                 </tr>
               ))}
-              {!rows.length && <tr><td colSpan={8} className="p-8 text-center text-zinc-500">No listings here.</td></tr>}
+              {!rows.length && <tr><td colSpan={10} className="p-8 text-center text-zinc-500">No listings here.</td></tr>}
             </tbody>
           </table>
         </div>

@@ -1,10 +1,12 @@
 import "server-only";
-import { config, isEtsyMarketEnabled } from "../config";
+import { config, isEtsyMarketEnabled, isPrintifyEnabled } from "../config";
 import { decrypt, encrypt } from "../crypto";
 import type { Repository } from "../db";
 import { EtsyApiError } from "../integrations/etsy-market";
+import { listProducts, listShops } from "../integrations/printify";
 import {
   attachImages,
+  deactivateListing,
   getActiveListings,
   getReceipts,
   getShop,
@@ -37,6 +39,7 @@ export interface EtsyConnection {
   userId: number;
   connectedAt: string;
   accessToken: string;
+  scopes: string[];
 }
 
 interface StoredConfig {
@@ -77,7 +80,7 @@ export async function getEtsyConnection(repo: Repository): Promise<EtsyConnectio
     }
     await repo.credentials.save("etsy", { config: { ...cfg, tokens: encrypt(tokens) } as unknown as Record<string, unknown>, status: "connected" });
   }
-  return { shopId: cfg.shopId, shopName: cfg.shopName, userId: cfg.userId, connectedAt: cfg.connectedAt, accessToken: tokens.access_token };
+  return { shopId: cfg.shopId, shopName: cfg.shopName, userId: cfg.userId, connectedAt: cfg.connectedAt, accessToken: tokens.access_token, scopes: cfg.scopes ?? [] };
 }
 
 // ── Dashboard view model ─────────────────────────────────────
@@ -99,6 +102,8 @@ export interface ShopListingRow {
   /** From receipts in the sales window; null when the shop isn't connected. */
   unitsSold: number | null;
   sales: number | null;
+  /** Whether a product in your Printify shop is linked to this listing; null when Printify isn't set up. */
+  printify: "linked" | "not_linked" | null;
 }
 
 export interface ShopSales {
@@ -118,7 +123,7 @@ export interface ShopSales {
 export interface ShopDashboard {
   shop: { id: number; name: string; url: string; icon: string | null; currency: string; activeListings: number; favorites: number; totalSold: number; reviewAverage: number | null; reviewCount: number | null; onVacation: boolean };
   listings: ShopListingRow[];
-  connection: { connected: boolean; connectedAt?: string; needsReconnect?: boolean };
+  connection: { connected: boolean; connectedAt?: string; needsReconnect?: boolean; canEdit?: boolean };
   sales: ShopSales | null;
   fetchedAt: string;
 }
@@ -179,7 +184,7 @@ export function summariseReceipts(receipts: EtsyReceipt[], now = Date.now(), win
   };
 }
 
-function toRow(l: EtsyShopListing, sold?: { units: number; sales: number } | null): ShopListingRow {
+function toRow(l: EtsyShopListing, sold: { units: number; sales: number } | null | undefined, linked: Set<string> | null): ShopListingRow {
   const img = [...(l.images ?? [])].sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))[0];
   return {
     id: l.listing_id,
@@ -197,10 +202,49 @@ function toRow(l: EtsyShopListing, sold?: { units: number; sales: number } | nul
     tags: l.tags ?? [],
     unitsSold: sold === null ? null : (sold?.units ?? 0),
     sales: sold === null ? null : round2(sold?.sales ?? 0),
+    printify: linked ? (linked.has(String(l.listing_id)) ? "linked" : "not_linked") : null,
   };
 }
 
 export class ShopNotConfiguredError extends Error {}
+
+/** Etsy listing ids that a Printify product (in any Etsy-connected Printify shop) is linked to. */
+async function printifyLinkedListingIds(): Promise<Set<string> | null> {
+  if (!isPrintifyEnabled()) return null;
+  try {
+    const shops = (await listShops()).filter((s) => s.sales_channel === "etsy");
+    const ids = new Set<string>();
+    for (const s of shops) for (const p of await listProducts(s.id)) if (p.external?.id) ids.add(String(p.external.id));
+    return ids;
+  } catch (e) {
+    console.error("Printify link check failed", e);
+    return null; // don't guess: show no Printify column rather than a wrong one
+  }
+}
+
+export const canEditListings = (conn: EtsyConnection | null) => !!conn?.scopes.includes("listings_w");
+
+/**
+ * Deactivates the given ACTIVE listings of the connected shop. Only called from
+ * an explicit, confirmed user action. Returns per-listing results.
+ */
+export async function deactivateShopListings(repo: Repository, listingIds: number[]) {
+  const conn = await getEtsyConnection(repo);
+  if (!conn) throw new EtsyApiError("Connect your Etsy shop first.", 401);
+  if (!canEditListings(conn)) throw new EtsyApiError("Reconnect Etsy to allow MerchFlow to deactivate listings.", 403);
+  const active = new Set((await getShopListings(conn.shopId, conn.accessToken, ["active"])).map((l) => l.listing_id));
+  const results: { id: number; ok: boolean; error?: string }[] = [];
+  for (const id of listingIds) {
+    if (!active.has(id)) { results.push({ id, ok: false, error: "Not an active listing in your shop." }); continue; }
+    try {
+      const l = await deactivateListing(conn.shopId, id, conn.accessToken);
+      results.push({ id, ok: l.state === "inactive", error: l.state === "inactive" ? undefined : `Etsy reports it as ${l.state}.` });
+    } catch (e) {
+      results.push({ id, ok: false, error: e instanceof Error ? e.message : "Failed" });
+    }
+  }
+  return results;
+}
 
 /** Loads the shop overview: public data always; orders, drafts and inactive listings when connected. */
 export async function loadShopDashboard(repo: Repository): Promise<ShopDashboard> {
@@ -210,7 +254,7 @@ export async function loadShopDashboard(repo: Repository): Promise<ShopDashboard
   const shopId = conn?.shopId ?? (Number(config.etsy.shopId) || null);
   if (!shopId) throw new ShopNotConfiguredError("Connect your Etsy shop to see it here.");
 
-  const shop = await getShop(shopId);
+  const [shop, linked] = await Promise.all([getShop(shopId), printifyLinkedListingIds()]);
   let listings: EtsyShopListing[];
   let sales: ShopSales | null = null;
   let perListing: Map<number, { units: number; sales: number }> | null = null;
@@ -243,8 +287,8 @@ export async function loadShopDashboard(repo: Repository): Promise<ShopDashboard
       reviewCount: shop.review_count,
       onVacation: shop.is_vacation,
     },
-    listings: listings.map((l) => toRow(l, perListing ? (perListing.get(l.listing_id) ?? { units: 0, sales: 0 }) : null)),
-    connection: { connected: !!conn, connectedAt: conn?.connectedAt, needsReconnect: !conn && rec?.status === "error" },
+    listings: listings.map((l) => toRow(l, perListing ? (perListing.get(l.listing_id) ?? { units: 0, sales: 0 }) : null, linked)),
+    connection: { connected: !!conn, connectedAt: conn?.connectedAt, needsReconnect: !conn && rec?.status === "error", canEdit: canEditListings(conn) },
     sales,
     fetchedAt: new Date().toISOString(),
   };

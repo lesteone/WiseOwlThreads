@@ -6,10 +6,11 @@ import { EtsyApiError } from "./etsy-market";
 /**
  * Etsy Open API v3 — the seller's own shop. Public shop data needs only the app
  * key; orders, drafts and inactive listings need an OAuth 2.0 (PKCE) token the
- * shop owner grants. READ-ONLY: only *_r scopes are requested.
+ * shop owner grants. Reads shop data; the only write is deactivating a listing
+ * (listings_w), and only when the user explicitly asks for it.
  */
 const API = "https://api.etsy.com/v3";
-export const ETSY_SCOPES = ["shops_r", "listings_r", "transactions_r"];
+export const ETSY_SCOPES = ["shops_r", "listings_r", "listings_w", "transactions_r"];
 
 export interface EtsyMoney {
   amount: number;
@@ -76,8 +77,8 @@ function headers(accessToken?: string): Record<string, string> {
   return h;
 }
 
-async function get<T>(path: string, accessToken?: string): Promise<T> {
-  const res = await fetch(`${API}${path}`, { headers: headers(accessToken), cache: "no-store" });
+async function get<T>(path: string, accessToken?: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API}${path}`, { ...init, headers: { ...headers(accessToken), ...(init?.headers as Record<string, string>) }, cache: "no-store" });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string };
     const reason = body.error_description ?? body.error ?? "";
@@ -196,3 +197,15 @@ export async function getReceipts(shopId: number, accessToken: string, sinceSec:
   }
   return out;
 }
+
+/**
+ * Sets an existing listing to "inactive" (hidden from buyers, kept in Shop
+ * Manager with its photos and reviews; the owner can reactivate it on Etsy).
+ * Needs the listings_w scope.
+ */
+export const deactivateListing = (shopId: number, listingId: number, accessToken: string) =>
+  get<EtsyShopListing>(`/application/shops/${shopId}/listings/${listingId}`, accessToken, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ state: "inactive" }),
+  });
