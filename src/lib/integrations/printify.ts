@@ -148,3 +148,37 @@ export const publishProduct = (shopId: number, productId: string) =>
     method: "POST",
     body: { title: true, description: true, images: true, variants: true, tags: true, keyFeatures: true, shipping_template: true },
   });
+
+// ── Catalog (blanks) ─────────────────────────────────────────
+
+export interface CatalogBlueprint {
+  id: number;
+  title: string;
+  brand?: string;
+  model?: string;
+  images?: string[];
+}
+export interface CatalogVariant {
+  id: number;
+  title: string;
+  options: Record<string, string>;
+  placeholders: { position: string; width: number; height: number }[];
+}
+
+let blueprintCache: { at: number; list: CatalogBlueprint[] } | null = null;
+/** The whole Printify catalog (~3,000 blanks), cached for 6 hours per server instance. */
+export async function listBlueprints(): Promise<CatalogBlueprint[]> {
+  if (blueprintCache && Date.now() - blueprintCache.at < 6 * 3600_000) return blueprintCache.list;
+  const list = await call<CatalogBlueprint[]>("/catalog/blueprints.json");
+  blueprintCache = { at: Date.now(), list };
+  return list;
+}
+
+export const listBlueprintProviders = (blueprintId: number) => call<{ id: number; title: string }[]>(`/catalog/blueprints/${blueprintId}/print_providers.json`);
+
+export const listCatalogVariants = (blueprintId: number, providerId: number) =>
+  call<{ id: number; title: string; variants: CatalogVariant[] }>(`/catalog/blueprints/${blueprintId}/print_providers/${providerId}/variants.json`);
+
+/** Updates an existing (unpublished) product, e.g. its variant prices. */
+export const updateProduct = (shopId: number, productId: string, body: Partial<CreateProductInput>) =>
+  call<PrintifyProduct>(`/shops/${shopId}/products/${encodeURIComponent(productId)}.json`, { method: "PUT", body });

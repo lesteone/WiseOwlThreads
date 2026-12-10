@@ -1,11 +1,12 @@
 /* eslint-disable @next/next/no-img-element */
-import type { ProductType } from "@/lib/types";
+import { artworkShape, type ArtworkShape, type ProductType } from "@/lib/types";
 
 /**
  * Placeholder product mockups drawn in SVG. Replace with provider-rendered
  * mockups (Printify/Printful) once an integration is connected.
  */
-const SHAPES: Record<ProductType, { path: string; art: { x: number; y: number; w: number; h: number }; extra?: string }> = {
+type Shape = { path: string; art: { x: number; y: number; w: number; h: number }; extra?: string };
+const SHAPES: Partial<Record<ProductType, Shape>> = {
   tshirt: {
     path: "M150 40 L210 20 Q250 55 290 20 L350 40 L440 110 L395 180 L355 155 L355 470 L145 470 L145 155 L105 180 L60 110 Z",
     art: { x: 185, y: 110, w: 130, h: 156 },
@@ -44,8 +45,15 @@ const SHAPES: Record<ProductType, { path: string; art: { x: number; y: number; w
   },
 };
 
+/** Plain rounded panel for products without a drawn silhouette yet. */
+const GENERIC: Record<ArtworkShape, Shape> = {
+  wide: { path: "M40 130 Q40 110 60 110 L440 110 Q460 110 460 130 L460 370 Q460 390 440 390 L60 390 Q40 390 40 370 Z", art: { x: 60, y: 125, w: 380, h: 250 } },
+  tall: { path: "M140 40 Q140 20 160 20 L340 20 Q360 20 360 40 L360 460 Q360 480 340 480 L160 480 Q140 480 140 460 Z", art: { x: 155, y: 60, w: 190, h: 380 } },
+  square: { path: "M80 100 Q80 80 100 80 L400 80 Q420 80 420 100 L420 400 Q420 420 400 420 L100 420 Q80 420 80 400 Z", art: { x: 100, y: 100, w: 300, h: 300 } },
+};
+
 export function MockupPreview({ productType, color, artUrl, className }: { productType: ProductType; color: string; artUrl: string; className?: string }) {
-  const s = SHAPES[productType];
+  const s = SHAPES[productType] ?? GENERIC[artworkShape(productType)];
   const id = `shade-${productType}`;
   return (
     <svg viewBox="0 0 500 500" className={className} role="img" aria-label={`${productType} mockup`}>
@@ -63,7 +71,7 @@ export function MockupPreview({ productType, color, artUrl, className }: { produ
   );
 }
 
-export const COLOR_VARIANTS: Record<ProductType, { name: string; hex: string }[]> = {
+const KNOWN_COLORS: Partial<Record<ProductType, { name: string; hex: string }[]>> = {
   tshirt: [
     { name: "White", hex: "#F8F8F6" }, { name: "Natural", hex: "#EFE7DA" }, { name: "Black", hex: "#1C1C1E" }, { name: "Heather Navy", hex: "#2E3A59" },
     { name: "Forest", hex: "#2F4A3A" }, { name: "Maroon", hex: "#5C1F2A" }, { name: "Sand", hex: "#D9C8A9" }, { name: "Sage", hex: "#A3B18A" },
@@ -76,3 +84,9 @@ export const COLOR_VARIANTS: Record<ProductType, { name: string; hex: string }[]
   mousepad: [{ name: "White base", hex: "#FAFAFA" }, { name: "Black base", hex: "#1F1F22" }],
   tote: [{ name: "Natural", hex: "#EFE7DA" }, { name: "Black", hex: "#1C1C1E" }, { name: "Navy", hex: "#22304A" }],
 };
+
+const DEFAULT_COLORS = [{ name: "White", hex: "#F8F8F6" }, { name: "Black", hex: "#1C1C1E" }];
+/** Preview colours per product (placeholder mockups only; Printify renders the real ones). */
+export const COLOR_VARIANTS = new Proxy({} as Record<ProductType, { name: string; hex: string }[]>, {
+  get: (_, key) => KNOWN_COLORS[key as ProductType] ?? DEFAULT_COLORS,
+});

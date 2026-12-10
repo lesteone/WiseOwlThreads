@@ -19,17 +19,48 @@ export const DESIGN_STYLES = [
 ] as const;
 export type DesignStyle = (typeof DESIGN_STYLES)[number]["id"];
 
+export const PRODUCT_CATEGORIES = ["Apparel", "Drinkware", "Accessories", "Home"] as const;
+export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number];
+/** Shape of the artwork a product prints best: wide = landscape, tall = portrait. */
+export type ArtworkShape = "wide" | "tall" | "square";
+
+/**
+ * Product types MerchFlow can design and list. Each one maps to a Printify
+ * template (Settings → Integrations); `search` seeds the Printify catalog search
+ * and `placement` is the default print placement for non-apparel items.
+ */
 export const PRODUCT_TYPES = [
-  { id: "tshirt", label: "T-shirt", basePrice: 24.99 },
-  { id: "tanktop", label: "Tank top", basePrice: 29.99 },
-  { id: "longsleeve", label: "Long sleeve tee", basePrice: 29.99 },
-  { id: "sweatshirt", label: "Sweatshirt", basePrice: 39.99 },
-  { id: "hoodie", label: "Hoodie", basePrice: 49.99 },
-  { id: "tumbler", label: "Tumbler", basePrice: 29.99 },
-  { id: "mousepad", label: "Mouse pad", basePrice: 17.99 },
-  { id: "tote", label: "Tote bag", basePrice: 22.99 },
-] as const;
+  { id: "tshirt", label: "T-shirt", category: "Apparel", shape: "tall", basePrice: 24.99, search: "unisex tee", placement: "front-center" },
+  { id: "tanktop", label: "Tank top", category: "Apparel", shape: "tall", basePrice: 29.99, search: "tank top", placement: "front-center" },
+  { id: "longsleeve", label: "Long sleeve tee", category: "Apparel", shape: "tall", basePrice: 29.99, search: "long sleeve tee", placement: "front-center" },
+  { id: "sweatshirt", label: "Sweatshirt", category: "Apparel", shape: "tall", basePrice: 39.99, search: "crewneck sweatshirt", placement: "front-center" },
+  { id: "hoodie", label: "Hoodie", category: "Apparel", shape: "tall", basePrice: 49.99, search: "hooded sweatshirt", placement: "front-center" },
+  { id: "hat", label: "Hat", category: "Apparel", shape: "wide", basePrice: 26.99, search: "hat", placement: "front-center" },
+  { id: "socks", label: "Socks", category: "Apparel", shape: "tall", basePrice: 16.99, search: "socks", placement: "full-surface" },
+  { id: "tumbler", label: "Tumbler", category: "Drinkware", shape: "wide", basePrice: 29.99, search: "tumbler 20oz", placement: "wrap" },
+  { id: "mug", label: "Mug", category: "Drinkware", shape: "wide", basePrice: 16.99, search: "mug 11oz", placement: "wrap" },
+  { id: "waterbottle", label: "Water bottle", category: "Drinkware", shape: "tall", basePrice: 29.99, search: "bottle", placement: "front-center" },
+  { id: "cancooler", label: "Can cooler / beverage holder", category: "Drinkware", shape: "square", basePrice: 14.99, search: "can cooler", placement: "wrap" },
+  { id: "phonecase", label: "Phone case", category: "Accessories", shape: "tall", basePrice: 24.99, search: "phone case", placement: "full-surface" },
+  { id: "tote", label: "Tote / shopping bag", category: "Accessories", shape: "square", basePrice: 22.99, search: "tote bag", placement: "front-center" },
+  { id: "pouch", label: "Accessory pouch", category: "Accessories", shape: "tall", basePrice: 19.99, search: "accessory pouch", placement: "full-surface" },
+  { id: "mousepad", label: "Mouse pad", category: "Accessories", shape: "wide", basePrice: 17.99, search: "mouse pad", placement: "full-surface" },
+  { id: "gamingmousepad", label: "Gaming mouse pad", category: "Accessories", shape: "wide", basePrice: 24.99, search: "gaming mouse pad", placement: "full-surface" },
+  { id: "deskmat", label: "Desk mat", category: "Accessories", shape: "wide", basePrice: 24.99, search: "desk mat", placement: "full-surface" },
+  { id: "sticker", label: "Sticker", category: "Accessories", shape: "square", basePrice: 4.99, search: "kiss-cut stickers", placement: "full-surface" },
+  { id: "keychain", label: "Keychain", category: "Accessories", shape: "square", basePrice: 12.99, search: "keychain", placement: "full-surface" },
+  { id: "magnet", label: "Magnet", category: "Accessories", shape: "square", basePrice: 7.99, search: "magnet", placement: "full-surface" },
+  { id: "poster", label: "Poster", category: "Home", shape: "tall", basePrice: 19.99, search: "vertical poster", placement: "full-surface" },
+  { id: "pillow", label: "Pillow", category: "Home", shape: "square", basePrice: 29.99, search: "square pillow", placement: "full-surface" },
+  { id: "blanket", label: "Blanket", category: "Home", shape: "tall", basePrice: 49.99, search: "fleece blanket", placement: "full-surface" },
+  { id: "coaster", label: "Coaster", category: "Home", shape: "square", basePrice: 12.99, search: "coaster", placement: "full-surface" },
+  { id: "puzzle", label: "Puzzle", category: "Home", shape: "wide", basePrice: 29.99, search: "puzzle", placement: "full-surface" },
+] as const satisfies readonly { id: string; label: string; category: ProductCategory; shape: ArtworkShape; basePrice: number; search: string; placement: string }[];
 export type ProductType = (typeof PRODUCT_TYPES)[number]["id"];
+export const productInfo = (id: ProductType) => PRODUCT_TYPES.find((p) => p.id === id) ?? PRODUCT_TYPES[0];
+export const artworkShape = (id: ProductType): ArtworkShape => productInfo(id).shape;
+export const SHAPE_SIZE: Record<ArtworkShape, "1536x1024" | "1024x1536" | "1024x1024"> = { wide: "1536x1024", tall: "1024x1536", square: "1024x1024" };
+export const isApparelType = (id: ProductType) => productInfo(id).category === "Apparel" && id !== "hat" && id !== "socks";
 
 export const PRINT_PLACEMENTS = [
   { id: "front-center", label: "Front center" },

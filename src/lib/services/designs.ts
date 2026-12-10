@@ -2,7 +2,7 @@ import "server-only";
 import { describeAIError, getAIProvider } from "../ai";
 import { checkPromptSafety } from "../ai/safety";
 import type { Repository } from "../db";
-import { PRODUCT_TYPES, type Design, type DesignBrief, type PrintPlacement, type ProductType } from "../types";
+import { artworkShape, PRODUCT_TYPES, SHAPE_SIZE, type Design, type DesignBrief, type PrintPlacement, type ProductType } from "../types";
 import { nowISO, uid } from "../utils";
 import { completeStep, ensureWorkflow, getWorkflowForDesign } from "./workflow";
 
@@ -38,8 +38,8 @@ export async function generateDesigns(
     images = await ai.generateArtwork(brief, {
       count: Math.min(Math.max(input.count, 1), 6),
       quality: settings.image.quality,
-      // Tumblers and mouse pads print on wide, landscape areas.
-      size: brief.productType === "tumbler" || brief.productType === "mousepad" ? "1536x1024" : settings.image.size,
+      // Wide products (tumblers, mugs, mouse pads…) get landscape art, square ones square art.
+      size: artworkShape(brief.productType) === "tall" ? settings.image.size : SHAPE_SIZE[artworkShape(brief.productType)],
       transparent: settings.image.transparent,
       refinement: input.refinement,
     });

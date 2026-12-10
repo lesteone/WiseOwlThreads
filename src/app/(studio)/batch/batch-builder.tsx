@@ -12,7 +12,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/client-api";
 import { seasonLabel, seasonStatus } from "@/lib/seasonal";
-import { PRODUCT_TYPES, type Design, type DesignBrief, type DesignStyle, type Listing, type PrintPlacement, type ProductType, type Season, type TrendIdea } from "@/lib/types";
+import { artworkShape, isApparelType, PRODUCT_CATEGORIES, PRODUCT_TYPES, productInfo, type ArtworkShape, type Design, type DesignBrief, type DesignStyle, type Listing, type PrintPlacement, type ProductType, type Season, type TrendIdea } from "@/lib/types";
 import { labelFor } from "@/lib/utils";
 
 type Status = "queued" | "designing" | "review" | "approving" | "approved" | "writing" | "listed" | "reviewed" | "sending" | "sent" | "error";
@@ -37,11 +37,11 @@ const PALETTES = [
   ["#1f2937", "#f5f0e6", "#c2410c", "#0f766e"], ["#0b132b", "#f5f3f4", "#e63946", "#ffb703"], ["#fefae0", "#dda15e", "#bc6c25", "#283618"],
   ["#ffe5ec", "#fb6f92", "#3a0ca3", "#ffb3c6"], ["#f1faee", "#a8dadc", "#457b9d", "#1d3557"], ["#1b1b1e", "#d8dbe2", "#a9bcd0", "#58a4b0"],
 ];
-const TUMBLER_PLACEMENTS: { id: PrintPlacement; label: string }[] = [{ id: "front-center", label: "One side (front)" }, { id: "wrap", label: "Full wrap" }];
+const DRINK_PLACEMENTS: { id: PrintPlacement; label: string }[] = [{ id: "front-center", label: "One side (front)" }, { id: "wrap", label: "Full wrap" }];
+const WRAPPABLE: ProductType[] = ["tumbler", "mug", "cancooler"];
+const SHAPES: ArtworkShape[] = ["wide", "tall", "square"];
+const SHAPE_LABEL: Record<ArtworkShape, string> = { wide: "wide", tall: "upright", square: "square" };
 const APPAREL_PLACEMENTS: { id: PrintPlacement; label: string }[] = [{ id: "front-center", label: "Front center" }, { id: "left-chest", label: "Left chest" }, { id: "full-back", label: "Full back" }];
-/** Products printed from wide (landscape) artwork; everything else uses upright artwork. */
-const WIDE: ProductType[] = ["tumbler", "mousepad"];
-const APPAREL: ProductType[] = ["tshirt", "tanktop", "longsleeve", "sweatshirt", "hoodie"];
 const STORAGE_LEGACY_TYPE = "tumbler" as ProductType;
 
 /** Runs `fn` over items with limited concurrency. */
@@ -85,10 +85,10 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
   useEffect(() => { if (loaded) localStorage.setItem(STORAGE, JSON.stringify({ items, productTypes })); }, [items, productTypes, loaded]);
 
   const patch = (key: string, p: Partial<Item>) => setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x)));
-  const placementFor = (pt: ProductType): PrintPlacement => (pt === "tumbler" ? tumblerPlacement : pt === "mousepad" ? "full-surface" : APPAREL.includes(pt) ? apparelPlacement : "front-center");
+  const placementFor = (pt: ProductType): PrintPlacement => (WRAPPABLE.includes(pt) ? tumblerPlacement : isApparelType(pt) ? apparelPlacement : (productInfo(pt).placement as PrintPlacement));
   // In catalogue order, split into the artwork shapes needed: one design per shape, re-used across its products.
   const chosen = PRODUCT_TYPES.map((p) => p.id).filter((id) => productTypes.includes(id));
-  const groups = [chosen.filter((t) => WIDE.includes(t)), chosen.filter((t) => !WIDE.includes(t))].filter((g) => g.length);
+  const groups = SHAPES.map((sh) => chosen.filter((t) => artworkShape(t) === sh)).filter((g) => g.length);
   const toggleType = (pt: ProductType) => setProductTypes((xs) => (xs.includes(pt) ? xs.filter((x) => x !== pt) : [...xs, pt]));
 
   const customLines = custom.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -291,20 +291,26 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
           <Card className="h-fit">
             <CardHeader title="2. Products" description="Each design becomes a separate listing for every product you pick." />
             <div className="space-y-4 p-5 pt-0">
-              <div className="flex flex-wrap gap-1.5">
-                {PRODUCT_TYPES.map((p) => (
-                  <button key={p.id} type="button" onClick={() => toggleType(p.id)} aria-pressed={productTypes.includes(p.id)} className={cn("rounded-lg border px-3 py-1.5 text-xs font-medium", productTypes.includes(p.id) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-zinc-200 text-zinc-600 hover:border-zinc-300")}>
-                    {p.label}{printify && !hasTemplate(p.id) && <span className="ml-1 text-zinc-400" title="No Printify template yet">·</span>}
-                  </button>
-                ))}
-              </div>
-              {groups.length === 2 && <p className="text-xs text-zinc-500">Tumblers and mouse pads need wide artwork, so each idea gets one wide design and one upright design, each re-used across its products.</p>}
-              {chosen.includes("tumbler") && (
-                <Field label="Tumbler placement">
-                  <Select value={tumblerPlacement} onChange={(e) => setTumblerPlacement(e.target.value as PrintPlacement)}>{TUMBLER_PLACEMENTS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</Select>
+              {PRODUCT_CATEGORIES.map((cat) => (
+                <div key={cat}>
+                  <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">{cat}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PRODUCT_TYPES.filter((p) => p.category === cat).map((p) => (
+                      <button key={p.id} type="button" onClick={() => toggleType(p.id)} aria-pressed={productTypes.includes(p.id)} title={printify && !hasTemplate(p.id) ? "No Printify template yet (Settings → Integrations)" : undefined} className={cn("rounded-lg border px-2.5 py-1 text-xs font-medium", productTypes.includes(p.id) ? "border-brand-500 bg-brand-50 text-brand-700" : "border-zinc-200 text-zinc-600 hover:border-zinc-300", printify && !hasTemplate(p.id) && !productTypes.includes(p.id) && "border-dashed text-zinc-400")}>
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {printify && <p className="text-[11px] text-zinc-400">Dashed = no Printify template yet. You can still design and write listings for it.</p>}
+              {groups.length > 1 && <p className="text-xs text-zinc-500">These products need {groups.map((g) => SHAPE_LABEL[artworkShape(g[0])]).join(", ")} artwork, so each idea gets {groups.length} designs, each re-used across the products of that shape.</p>}
+              {chosen.some((pt) => WRAPPABLE.includes(pt)) && (
+                <Field label="Drinkware placement">
+                  <Select value={tumblerPlacement} onChange={(e) => setTumblerPlacement(e.target.value as PrintPlacement)}>{DRINK_PLACEMENTS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</Select>
                 </Field>
               )}
-              {chosen.some((pt) => APPAREL.includes(pt)) && (
+              {chosen.some((pt) => isApparelType(pt)) && (
                 <Field label="Apparel placement">
                   <Select value={apparelPlacement} onChange={(e) => setApparelPlacement(e.target.value as PrintPlacement)}>{APPAREL_PLACEMENTS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</Select>
                 </Field>
@@ -314,7 +320,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle }: { ideas:
               </Field>
               {printify && missingTemplates.length > 0 && <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">No Printify template for {missingTemplates.map((pt) => labelFor(PRODUCT_TYPES, pt).toLowerCase()).join(", ")} yet. Choose one in <Link href="/settings" className="underline">Settings → Integrations</Link> before the Printify step.</p>}
               <div className="rounded-xl bg-zinc-50 p-3 text-xs text-zinc-600">
-                <strong>{total}</strong> idea{total === 1 ? "" : "s"}{groups.length > 1 ? " × 2 artwork shapes" : ""} × {variations} = <strong>{images}</strong> image{images === 1 ? "" : "s"}{aiLive ? " from OpenAI (billed to your account)" : " from the built-in simulator"}.
+                <strong>{total}</strong> idea{total === 1 ? "" : "s"}{groups.length > 1 ? ` × ${groups.length} artwork shapes` : ""} × {variations} = <strong>{images}</strong> image{images === 1 ? "" : "s"}{aiLive ? " from OpenAI (billed to your account)" : " from the built-in simulator"}.
                 {chosen.length > 0 && total > 0 && <> Makes <strong>{total * chosen.length}</strong> listings ({productNames.join(", ")}).</>}
               </div>
               <Button className="w-full" disabled={!total || !chosen.length} onClick={start}><Wand2 className="size-4" />Create {total ? total * groups.length : ""} designs</Button>

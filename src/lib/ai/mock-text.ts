@@ -1,6 +1,7 @@
 import { listingWindowText, SEASON_INFO, seasonStatus, sellingCalendar } from "../seasonal";
 import {
   DESIGN_STYLES,
+  isApparelType,
   PRODUCT_TYPES,
   type AppSettings,
   type Competition,
@@ -29,7 +30,7 @@ export function mockListing(design: Design, template: ListingTemplate, settings:
   const audience = b.audience || "anyone with great taste";
   const productLower = product.toLowerCase();
 
-  const isApparel = ["tshirt", "tanktop", "longsleeve", "sweatshirt", "hoodie"].includes(b.productType);
+  const isApparel = isApparelType(b.productType);
   const etsyTitle = [
     `${phrase} ${product}`,
     `${titleCase(style)} ${titleCase(niche)} ${isApparel ? "Apparel" : "Gift"}`,
@@ -93,9 +94,9 @@ export function mockListing(design: Design, template: ListingTemplate, settings:
       Style: style,
       Niche: titleCase(niche),
       Recipient: titleCase(audience),
-      "Print method": b.productType === "tumbler" ? "Sublimation" : "DTG (direct-to-garment)",
-      Fit: ["tshirt", "sweatshirt", "hoodie"].includes(b.productType) ? "Unisex, true to size" : "N/A",
-      Care: "Machine wash cold, inside out",
+      "Print method": isApparel ? "DTG (direct-to-garment)" : "Printed on demand",
+      Fit: isApparel ? "Unisex, true to size" : "N/A",
+      Care: isApparel ? "Machine wash cold, inside out" : "See product care instructions",
       Occasion: "Birthday, Everyday, Holiday gift",
     },
     socialCaptions: [
