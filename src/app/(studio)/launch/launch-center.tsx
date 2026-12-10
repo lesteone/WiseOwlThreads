@@ -39,6 +39,7 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
   const [productType, setProductType] = useState<ProductType | "">("");
   const [busy, setBusy] = useState(false);
   const [useListingPrice, setUseListingPrice] = useState(false);
+  const [checking, setChecking] = useState<string | null>(null);
 
   const printifyRef = (r: Row) => r.workflow.steps.find((s) => s.key === "etsy_draft")?.ref ?? null;
   const replaceWorkflow = (wf: LaunchWorkflow) => setRows((rs) => rs.map((r) => (r.workflow.id === wf.id ? { ...r, workflow: wf } : r)));
@@ -68,17 +69,37 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
     }
   }
 
+  type PublishResult = { workflow: LaunchWorkflow; state: "live" | "publishing" | "not_started" };
+  const STATE_MESSAGE = {
+    live: "It's live on Etsy",
+    publishing: "Printify is publishing it to Etsy now. Check again in a minute or two.",
+    not_started: "Printify accepted the request but hasn't started sending it to Etsy. Open Printify: your Etsy store connection may need reconnecting (My stores), then use Publish there.",
+  } as const;
+
   async function publishViaPrintify(row: Row) {
     setBusy(true);
     try {
-      const wf = await api<LaunchWorkflow>("/api/integrations/printify/publish", { body: { workflowId: row.workflow.id, confirm: true } });
-      replaceWorkflow(wf);
+      const r = await api<PublishResult>("/api/integrations/printify/publish", { body: { workflowId: row.workflow.id, confirm: true } });
+      replaceWorkflow(r.workflow);
       setPublishFor(null);
-      toast("Sent to Etsy via Printify");
+      toast(STATE_MESSAGE[r.state], r.state === "not_started" ? "error" : undefined);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function checkEtsy(row: Row) {
+    setChecking(row.workflow.id);
+    try {
+      const r = await api<PublishResult>("/api/integrations/printify/publish", { body: { workflowId: row.workflow.id, check: true } });
+      replaceWorkflow(r.workflow);
+      toast(STATE_MESSAGE[r.state], r.state === "not_started" ? "error" : undefined);
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setChecking(null);
     }
   }
 
@@ -142,7 +163,16 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
                           <span className="text-[10px] leading-tight text-zinc-500">
                             {ref.previewUrl && <img src={ref.previewUrl} alt="" className="mb-1 size-10 rounded border border-zinc-100 object-cover" />}
                             Printify · {labelFor(PRODUCT_TYPES, ref.productType)}
-                            {ref.publishedAt ? <span className="block text-emerald-700">Sent to Etsy</span> : <span className="block">Unpublished</span>}
+                            {ref.etsyUrl ? (
+                              <a href={ref.etsyUrl} target="_blank" rel="noreferrer" className="block font-medium text-emerald-700 underline">Live on Etsy</a>
+                            ) : ref.publishRequestedAt ? (
+                              <span className="block text-amber-700">Publish requested · not on Etsy yet</span>
+                            ) : (
+                              <span className="block">Unpublished</span>
+                            )}
+                            {!ref.etsyUrl && ref.publishRequestedAt && (
+                              <button onClick={() => checkEtsy(row)} disabled={checking === row.workflow.id} className="mt-1 block text-brand-600 underline disabled:opacity-50">{checking === row.workflow.id ? "Checking…" : "Check Etsy status"}</button>
+                            )}
                           </span>
                         )}
                         <div className="mt-auto flex flex-wrap gap-1">
@@ -176,7 +206,7 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
       <Modal open={!!publishFor} onClose={() => setPublishFor(null)} title="Confirm publication" footer={publishFor && (
         <>
           <Button variant="ghost" onClick={() => setPublishFor(null)}>Cancel</Button>
-          {printifyRef(publishFor) && !printifyRef(publishFor)!.publishedAt ? (
+          {printifyRef(publishFor) && !printifyRef(publishFor)!.etsyUrl ? (
             <>
               <Button variant="secondary" disabled={!confirmed || busy} onClick={async () => { await act(publishFor, "published", "approve", true); setPublishFor(null); }}>I published it myself</Button>
               <Button disabled={!confirmed || requiredSteps(publishFor).some((s) => s.status !== "complete")} loading={busy} onClick={() => publishViaPrintify(publishFor)}>Publish to Etsy via Printify</Button>
@@ -188,7 +218,7 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
       )}>
         {publishFor && (
           <div className="space-y-4 p-5 text-sm">
-            {printifyRef(publishFor) && !printifyRef(publishFor)!.publishedAt ? (
+            {printifyRef(publishFor) && !printifyRef(publishFor)!.etsyUrl ? (
               <p className="text-zinc-600"><strong>Publish to Etsy via Printify</strong> tells Printify to push <strong>{publishFor.design.name}</strong> to your Etsy shop with the title, description, tags, prices and mockups on the Printify product. Check it in Printify first. Whether it goes live or lands as an Etsy draft depends on your Printify store&apos;s publishing settings.</p>
             ) : (
               <p className="text-zinc-600">MerchFlow won&apos;t push anything to a store from here. Use this to record that <strong>you</strong> published <strong>{publishFor.design.name}</strong>.</p>

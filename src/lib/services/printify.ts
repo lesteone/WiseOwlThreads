@@ -157,10 +157,43 @@ export async function createPrintifyDraft(repo: Repository, workflowId: string, 
   return repo.workflows.update(wf.id, { steps, listingId: listing!.id, updatedAt: now });
 }
 
+export type PrintifyPublishState = "live" | "publishing" | "not_started";
+
 /**
- * Publishes the Printify draft to the connected Etsy shop. Called only from the
- * Launch Center's confirmation dialog, with `confirm: true`, after every
- * required step is approved.
+ * Asks Printify for the product's real state and records it. "live" only when
+ * Printify reports the Etsy listing (product.external); a request that never
+ * started is rolled back so MerchFlow never claims a listing that doesn't exist.
+ */
+export async function syncPrintifyStatus(repo: Repository, workflowId: string): Promise<{ workflow: LaunchWorkflow; state: PrintifyPublishState }> {
+  const wf = await repo.workflows.get(workflowId);
+  if (!wf) throw new UserFacingError("Workflow not found", 404);
+  const ref = wf.steps.find((s) => s.key === PRINTIFY_STEP)?.ref;
+  if (!ref) throw new UserFacingError("This design has no Printify product yet.");
+  const product = await getProduct(ref.shopId, ref.productId);
+  const etsyUrl = product.external?.handle && /^https?:\/\//.test(product.external.handle) ? product.external.handle : product.external?.id ? `https://www.etsy.com/listing/${product.external.id}` : null;
+  const state: PrintifyPublishState = etsyUrl ? "live" : product.is_locked ? "publishing" : "not_started";
+  const now = nowISO();
+  const nextRef = {
+    ...ref,
+    previewUrl: product.images?.find((i) => i.is_default)?.src ?? ref.previewUrl ?? null,
+    etsyUrl,
+    publishedAt: etsyUrl ? (ref.publishedAt ?? now) : null,
+  };
+  const steps = wf.steps.map((s) => {
+    if (s.key === PRINTIFY_STEP) return { ...s, ref: nextRef };
+    if (s.key !== "published") return s;
+    if (state === "live" && s.status !== "complete") return { ...s, status: "complete" as const, approvedAt: now, note: `Live on Etsy: ${etsyUrl}` };
+    // Undo a "published" that was recorded from Printify's acknowledgement alone.
+    if (state !== "live" && s.status === "complete" && /via Printify/i.test(s.note ?? "")) return { ...s, status: "pending" as const, approvedAt: null, note: null };
+    return s;
+  });
+  return { workflow: (await repo.workflows.update(wf.id, { steps, updatedAt: now }))!, state };
+}
+
+/**
+ * Asks Printify to publish the draft to the connected Etsy shop, then checks
+ * for a few seconds whether publishing actually started. Called only from the
+ * Launch Center's confirmation dialog, with `confirm: true`.
  */
 export async function publishPrintifyDraft(repo: Repository, workflowId: string, confirm: boolean) {
   if (!confirm) throw new UserFacingError("Publishing requires explicit confirmation.");
@@ -173,11 +206,15 @@ export async function publishPrintifyDraft(repo: Repository, workflowId: string,
   if (missing.length) throw new UserFacingError("Complete and approve every earlier step before publishing.");
 
   await publishProduct(ref.shopId, ref.productId);
-  const now = nowISO();
-  const steps = wf.steps.map((s) =>
-    s.key === PRINTIFY_STEP ? { ...s, ref: { ...ref, publishedAt: now } } : s.key === "published" ? { ...s, status: "complete" as const, approvedAt: now, note: "Published to Etsy via Printify" } : s,
-  );
-  return repo.workflows.update(wf.id, { steps, updatedAt: now });
+  const steps = wf.steps.map((s) => (s.key === PRINTIFY_STEP ? { ...s, ref: { ...ref, publishRequestedAt: nowISO() } } : s));
+  await repo.workflows.update(wf.id, { steps, updatedAt: nowISO() });
+
+  let result = await syncPrintifyStatus(repo, wf.id);
+  for (let i = 0; i < 3 && result.state === "not_started"; i++) {
+    await new Promise((r) => setTimeout(r, 4000));
+    result = await syncPrintifyStatus(repo, wf.id);
+  }
+  return result;
 }
 
 /** Steps that must be complete before "published". The Shopify draft is optional while Shopify isn't connected. */

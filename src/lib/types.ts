@@ -210,8 +210,11 @@ export interface PrintifyRef {
   productId: string;
   productType: ProductType;
   previewUrl?: string | null;
-  /** Set once the user explicitly published the product to Etsy through Printify. */
+  /** When the user confirmed publishing and MerchFlow asked Printify to push it to Etsy. */
+  publishRequestedAt?: string | null;
+  /** Set only once Printify reports the Etsy listing exists (product.external). */
   publishedAt?: string | null;
+  etsyUrl?: string | null;
 }
 
 export interface LaunchWorkflow {
