@@ -146,7 +146,7 @@ export const TrendSchema = z
  * configured model doesn't exist (or the account can't use it), try these in
  * order and remember the first one that works for the life of the server.
  */
-const IMAGE_FALLBACKS = ["gpt-image-1", "gpt-image-1-mini"];
+const IMAGE_FALLBACKS = ["gpt-image-1", "gpt-image-1-mini", "gpt-image-1.5"];
 const TEXT_FALLBACKS = ["gpt-4.1-mini", "gpt-4o-mini", "gpt-4.1", "gpt-4o"];
 const workingModel: { image?: string; text?: string } = {};
 
@@ -156,7 +156,29 @@ function isModelUnavailable(err: unknown) {
   return err.status === 404 || msg.includes("model_not_found") || msg.includes("does not exist") || msg.includes("do not have access to model") || (err.status === 400 && msg.includes("invalid model"));
 }
 
-async function withModelFallback<T>(kind: "image" | "text", configured: string, fallbacks: string[], run: (model: string) => Promise<T>): Promise<T> {
+export class ModelAccessError extends Error {}
+
+/** After every candidate failed: ask the API which models this key can actually use, and say so. */
+async function explainNoModel(client: OpenAI, kind: "image" | "text", tried: string[], lastErr: unknown): Promise<never> {
+  let available: string[] = [];
+  try {
+    for await (const m of client.models.list()) available.push(m.id);
+  } catch {
+    available = [];
+  }
+  const relevant = available.filter((id) => (kind === "image" ? /image|dall-e/i.test(id) : /^(gpt|o\d)/i.test(id) && !/image|audio|realtime|tts|transcribe|search/i.test(id))).sort();
+  const detail = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  console.error(`[ai] no usable ${kind} model. Tried ${tried.join(", ")}. Key can list ${available.length} models; ${kind}-capable: ${relevant.join(", ") || "none"}. Last error: ${detail}`);
+  throw new ModelAccessError(
+    kind === "image"
+      ? relevant.length
+        ? `Your OpenAI key can't use ${tried.join(" / ")}. Image models it can see: ${relevant.join(", ")}. Set OPENAI_IMAGE_MODEL in Vercel to one of those and redeploy.`
+        : `Your OpenAI key can't use any image model (tried ${tried.join(", ")}; it can see ${available.length} models, none for images). Check platform.openai.com: Settings → Organization → General → "Verify Organization" (required for GPT Image models), and Settings → Projects → your project → Limits, where "Allowed models" may exclude image models.`
+      : `Your OpenAI key can't use ${tried.join(" / ")}. Text models it can see: ${relevant.slice(0, 12).join(", ") || "none"}. Set OPENAI_TEXT_MODEL in Vercel to one of those and redeploy.`,
+  );
+}
+
+async function withModelFallback<T>(client: OpenAI, kind: "image" | "text", configured: string, fallbacks: string[], run: (model: string) => Promise<T>): Promise<T> {
   const candidates = Array.from(new Set([workingModel[kind] ?? configured, configured, ...fallbacks]));
   let lastErr: unknown;
   for (const model of candidates) {
@@ -172,14 +194,14 @@ async function withModelFallback<T>(kind: "image" | "text", configured: string, 
       lastErr = e;
     }
   }
-  throw lastErr;
+  return explainNoModel(client, kind, candidates, lastErr);
 }
 
 function openaiProvider(): AIProvider {
   const client = new OpenAI({ apiKey: config.openai.apiKey });
 
   async function json<T>(schema: z.ZodType<T>, system: string, user: string): Promise<T> {
-    const res = await withModelFallback("text", config.openai.textModel, TEXT_FALLBACKS, (model) =>
+    const res = await withModelFallback(client, "text", config.openai.textModel, TEXT_FALLBACKS, (model) =>
       client.chat.completions.create({
         model,
         response_format: { type: "json_object" },
@@ -221,7 +243,7 @@ function openaiProvider(): AIProvider {
         });
       // First image settles which model works; the rest run in parallel on it
       // (single-image calls are more robust across models than n>1).
-      const first = await withModelFallback("image", config.openai.imageModel, IMAGE_FALLBACKS, one);
+      const first = await withModelFallback(client, "image", config.openai.imageModel, IMAGE_FALLBACKS, one);
       const rest = await Promise.all(Array.from({ length: opts.count - 1 }, () => one(workingModel.image ?? config.openai.imageModel)));
       const results = [first, ...rest];
       return results.flatMap((res) =>
@@ -271,7 +293,7 @@ export function describeAIError(err: unknown): string {
     if (err.status === 401) return "OpenAI rejected the API key (401). Check OPENAI_API_KEY.";
     if (err.status === 429) return "OpenAI rate limit or quota reached (429). Try again shortly or check billing.";
     if (err.status === 400) return `OpenAI rejected the request: ${err.message}`;
-    if (err.status === 403) return "This OpenAI organization may need verification to use the selected image model (403).";
+    if (err.status === 403) return `OpenAI denied access (403): ${err.message}. GPT Image models need a verified organization (platform.openai.com → Settings → Organization → General → Verify Organization).`;
     return `OpenAI error ${err.status}: ${err.message}`;
   }
   if (err instanceof z.ZodError) return "The AI response did not match the expected format. Try again.";
