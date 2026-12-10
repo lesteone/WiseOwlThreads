@@ -1,7 +1,9 @@
 "use client";
 import { CheckCircle2, Circle, ExternalLink, Lock, Rocket, RotateCcw } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { BulkFinish } from "./bulk-finish";
 import { Artwork } from "@/components/ui/artwork";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -40,6 +42,9 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
   const [busy, setBusy] = useState(false);
   const [useListingPrice, setUseListingPrice] = useState(false);
   const [checking, setChecking] = useState<string | null>(null);
+  const [bulk, setBulk] = useState(false);
+  const router = useRouter();
+  useEffect(() => setRows(initial), [initial]);
 
   const printifyRef = (r: Row) => r.workflow.steps.find((s) => s.key === "etsy_draft")?.ref ?? null;
   const replaceWorkflow = (wf: LaunchWorkflow) => setRows((rs) => rs.map((r) => (r.workflow.id === wf.id ? { ...r, workflow: wf } : r)));
@@ -118,12 +123,25 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
 
   return (
     <>
-      <PageHeader eyebrow="Launch" title="Product Launch Center" description="Review and approve each step. Nothing is published automatically — every step needs your sign-off." />
-      <div className="mb-5 flex gap-1 rounded-xl bg-zinc-100 p-1 text-sm sm:w-fit">
-        {(["all", "in-progress", "published"] as const).map((f) => (
-          <button key={f} onClick={() => setFilter(f)} className={cn("flex-1 rounded-lg px-3 py-1.5 capitalize sm:flex-none", filter === f ? "bg-white font-medium shadow-sm" : "text-zinc-500")}>{f.replace("-", " ")}</button>
-        ))}
+      <PageHeader eyebrow="Launch" title="Product Launch Center" description="Approve steps one by one, or use “Finish & publish all” to do every remaining step for all products after one confirmation. Nothing is published without your confirmation." />
+      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex gap-1 rounded-xl bg-zinc-100 p-1 text-sm sm:w-fit">
+          {(["all", "in-progress", "published"] as const).map((f) => (
+            <button key={f} onClick={() => setFilter(f)} className={cn("flex-1 rounded-lg px-3 py-1.5 capitalize sm:flex-none", filter === f ? "bg-white font-medium shadow-sm" : "text-zinc-500")}>{f.replace("-", " ")} <span className="text-zinc-400">{f === "all" ? rows.length : rows.filter((r) => (f === "published" ? isPublished(r) : !isPublished(r))).length}</span></button>
+          ))}
+        </div>
+        {printify?.ready && rows.some((r) => !isPublished(r)) && (
+          <Button onClick={() => setBulk(true)}><Rocket className="size-4" />Finish &amp; publish all ({rows.filter((r) => !isPublished(r)).length})</Button>
+        )}
       </div>
+      {bulk && (
+        <BulkFinish
+          rows={rows.filter((r) => !isPublished(r))}
+          templates={printify?.productTypes ?? []}
+          onUpdate={replaceWorkflow}
+          onClose={(changed) => { setBulk(false); if (changed) router.refresh(); }}
+        />
+      )}
       {visible.length === 0 ? (
         <EmptyState icon={<Rocket className="size-5" />} title="Nothing here yet" description="Saving a design starts its launch workflow." action={<Link href="/designs" className={buttonClass("primary")}>Go to My Designs</Link>} />
       ) : (
