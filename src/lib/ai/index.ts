@@ -6,6 +6,7 @@ import { DESIGN_STYLES, PRODUCT_TYPES, SEASONS, type AppSettings, type Design, t
 import { generateMockArtwork, PRINT_H, PRINT_W } from "./mock-artwork";
 import { mockListing, mockTrends, type ListingDraft, type TrendDraft } from "./mock-text";
 import { calendarForPrompt } from "../seasonal";
+import { keyedBackgroundPrompt, pickKeyColor, removeKeyedBackground } from "./background";
 import { buildImagePrompt, buildListingSystemPrompt, buildListingUserPrompt } from "./prompts";
 
 /**
@@ -149,6 +150,8 @@ export const TrendSchema = z
 const IMAGE_FALLBACKS = ["gpt-image-2", "gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"];
 const TEXT_FALLBACKS = ["gpt-4.1-mini", "gpt-4o-mini", "gpt-4.1", "gpt-4o"];
 const workingModel: { image?: string; text?: string } = {};
+/** Image models that rejected background: "transparent" (handled with a chroma key instead). */
+const noTransparency = new Set<string>();
 
 function isModelUnavailable(err: unknown) {
   if (!(err instanceof OpenAI.APIError)) return false;
@@ -264,25 +267,45 @@ function openaiProvider(): AIProvider {
     async generateArtwork(brief, opts) {
       const prompt = buildImagePrompt(brief, opts.refinement);
       const [w, h] = opts.size.split("x").map(Number);
-      const one = (model: string) =>
+      // Some models (e.g. gpt-image-2) can't output transparency: for those, paint
+      // on a flat key colour chosen away from the palette and remove it afterwards.
+      const key = pickKeyColor(brief.palette);
+      const keyedPrompt = `${prompt.replace(/Isolated design on a fully transparent background,?/i, "Isolated design,")} ${keyedBackgroundPrompt(key)}`;
+      const keyed = (model: string) => opts.transparent && noTransparency.has(model);
+      const call = (model: string) =>
         client.images.generate({
           model,
-          prompt,
+          prompt: keyed(model) ? keyedPrompt : prompt,
           size: opts.size,
           quality: opts.quality,
-          background: opts.transparent ? "transparent" : "auto",
+          ...(keyed(model) ? {} : { background: opts.transparent ? ("transparent" as const) : ("auto" as const) }),
           output_format: "png",
         });
+      const one = async (model: string) => {
+        try {
+          return { res: await call(model), keyed: keyed(model) };
+        } catch (e) {
+          if (opts.transparent && !noTransparency.has(model) && e instanceof OpenAI.APIError && /transparent/i.test(e.message)) {
+            noTransparency.add(model);
+            return { res: await call(model), keyed: true };
+          }
+          throw e;
+        }
+      };
       // First image settles which model works; the rest run in parallel on it
       // (single-image calls are more robust across models than n>1).
       const first = await withModelFallback(client, "image", config.openai.imageModel, IMAGE_FALLBACKS, one);
       const rest = await Promise.all(Array.from({ length: opts.count - 1 }, () => one(workingModel.image ?? config.openai.imageModel)));
-      const results = [first, ...rest];
-      return results.flatMap((res) =>
-        (res.data ?? [])
-          .filter((d) => d.b64_json)
-          .map((d) => ({ data: Buffer.from(d.b64_json!, "base64"), format: "png" as const, width: w, height: h, transparent: opts.transparent, prompt })),
-      );
+      const out: GeneratedImage[] = [];
+      for (const { res, keyed: wasKeyed } of [first, ...rest]) {
+        for (const d of res.data ?? []) {
+          if (!d.b64_json) continue;
+          let data: Buffer = Buffer.from(d.b64_json, "base64");
+          if (wasKeyed) data = await removeKeyedBackground(data, key.hex);
+          out.push({ data, format: "png", width: w, height: h, transparent: opts.transparent, prompt: wasKeyed ? keyedPrompt : prompt });
+        }
+      }
+      return out;
     },
     async generateListing(design, template, settings) {
       const parsed = await json(ListingSchema, buildListingSystemPrompt(template, settings), buildListingUserPrompt(design));
