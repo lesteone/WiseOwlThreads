@@ -141,18 +141,54 @@ export const TrendSchema = z
   .object({ ideas: z.array(z.unknown()) })
   .transform(({ ideas }) => ideas.flatMap((i) => { const r = TrendIdeaSchema.safeParse(i); return r.success && r.data.title && r.data.keywords.length ? [r.data] : []; }));
 
+/**
+ * Model names differ between OpenAI accounts and change over time. If the
+ * configured model doesn't exist (or the account can't use it), try these in
+ * order and remember the first one that works for the life of the server.
+ */
+const IMAGE_FALLBACKS = ["gpt-image-1", "gpt-image-1-mini"];
+const TEXT_FALLBACKS = ["gpt-4.1-mini", "gpt-4o-mini", "gpt-4.1", "gpt-4o"];
+const workingModel: { image?: string; text?: string } = {};
+
+function isModelUnavailable(err: unknown) {
+  if (!(err instanceof OpenAI.APIError)) return false;
+  const msg = `${err.code ?? ""} ${err.message ?? ""}`.toLowerCase();
+  return err.status === 404 || msg.includes("model_not_found") || msg.includes("does not exist") || msg.includes("do not have access to model") || (err.status === 400 && msg.includes("invalid model"));
+}
+
+async function withModelFallback<T>(kind: "image" | "text", configured: string, fallbacks: string[], run: (model: string) => Promise<T>): Promise<T> {
+  const candidates = Array.from(new Set([workingModel[kind] ?? configured, configured, ...fallbacks]));
+  let lastErr: unknown;
+  for (const model of candidates) {
+    try {
+      const out = await run(model);
+      if (workingModel[kind] !== model) {
+        if (model !== configured) console.warn(`[ai] ${kind} model "${configured}" unavailable; using "${model}". Set OPENAI_${kind.toUpperCase()}_MODEL to silence this.`);
+        workingModel[kind] = model;
+      }
+      return out;
+    } catch (e) {
+      if (!isModelUnavailable(e)) throw e;
+      lastErr = e;
+    }
+  }
+  throw lastErr;
+}
+
 function openaiProvider(): AIProvider {
   const client = new OpenAI({ apiKey: config.openai.apiKey });
 
   async function json<T>(schema: z.ZodType<T>, system: string, user: string): Promise<T> {
-    const res = await client.chat.completions.create({
-      model: config.openai.textModel,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    });
+    const res = await withModelFallback("text", config.openai.textModel, TEXT_FALLBACKS, (model) =>
+      client.chat.completions.create({
+        model,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+      }),
+    );
     const raw = res.choices[0]?.message?.content ?? "{}";
     let data: unknown;
     try {
@@ -174,19 +210,20 @@ function openaiProvider(): AIProvider {
     async generateArtwork(brief, opts) {
       const prompt = buildImagePrompt(brief, opts.refinement);
       const [w, h] = opts.size.split("x").map(Number);
-      // Generate in parallel single-image calls: more robust across models than n>1.
-      const results = await Promise.all(
-        Array.from({ length: opts.count }, () =>
-          client.images.generate({
-            model: config.openai.imageModel,
-            prompt,
-            size: opts.size,
-            quality: opts.quality,
-            background: opts.transparent ? "transparent" : "auto",
-            output_format: "png",
-          }),
-        ),
-      );
+      const one = (model: string) =>
+        client.images.generate({
+          model,
+          prompt,
+          size: opts.size,
+          quality: opts.quality,
+          background: opts.transparent ? "transparent" : "auto",
+          output_format: "png",
+        });
+      // First image settles which model works; the rest run in parallel on it
+      // (single-image calls are more robust across models than n>1).
+      const first = await withModelFallback("image", config.openai.imageModel, IMAGE_FALLBACKS, one);
+      const rest = await Promise.all(Array.from({ length: opts.count - 1 }, () => one(workingModel.image ?? config.openai.imageModel)));
+      const results = [first, ...rest];
       return results.flatMap((res) =>
         (res.data ?? [])
           .filter((d) => d.b64_json)
