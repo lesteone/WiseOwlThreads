@@ -79,7 +79,7 @@ export function buildListingUserPrompt(design: Design) {
       seoKeywords: "string[8-12]",
       metaDescription: "string",
       altText: "string (describe the artwork for accessibility, ≤ 125 chars)",
-      pricing: "[{productType: one of tshirt|sweatshirt|hoodie|tumbler|mousepad|tote, price: number, compareAt: number|null, rationale: string}]",
+      pricing: `[{productType: one of ${PRODUCT_TYPES.map((p) => p.id).join("|")}, price: number, compareAt: number|null, rationale: string}]`,
       attributes: "Record<string,string> e.g. Material, Fit, Print method, Care, Occasion, Recipient",
       socialCaptions: "[{platform: instagram|pinterest|tiktok|facebook, text: string}]",
     },

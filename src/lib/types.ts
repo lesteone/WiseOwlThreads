@@ -21,6 +21,8 @@ export type DesignStyle = (typeof DESIGN_STYLES)[number]["id"];
 
 export const PRODUCT_TYPES = [
   { id: "tshirt", label: "T-shirt", basePrice: 24.99 },
+  { id: "tanktop", label: "Tank top", basePrice: 29.99 },
+  { id: "longsleeve", label: "Long sleeve tee", basePrice: 29.99 },
   { id: "sweatshirt", label: "Sweatshirt", basePrice: 39.99 },
   { id: "hoodie", label: "Hoodie", basePrice: 49.99 },
   { id: "tumbler", label: "Tumbler", basePrice: 29.99 },

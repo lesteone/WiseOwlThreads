@@ -85,7 +85,7 @@ const STYLE_IDS = DESIGN_STYLES.map((s) => s.id);
 const PRODUCT_IDS = PRODUCT_TYPES.map((p) => p.id);
 const PLATFORMS = ["instagram", "pinterest", "tiktok", "facebook"] as const;
 
-const PRODUCT_ALIASES: Record<string, ProductType> = { "t-shirt": "tshirt", tee: "tshirt", "t-shirts": "tshirt", shirt: "tshirt", crewneck: "sweatshirt", "mouse-pad": "mousepad", "tote-bag": "tote", tumblers: "tumbler", hoodies: "hoodie", sweatshirts: "sweatshirt" };
+const PRODUCT_ALIASES: Record<string, ProductType> = { "t-shirt": "tshirt", tee: "tshirt", "t-shirts": "tshirt", shirt: "tshirt", crewneck: "sweatshirt", "mouse-pad": "mousepad", "tote-bag": "tote", tumblers: "tumbler", hoodies: "hoodie", sweatshirts: "sweatshirt", tank: "tanktop", "tank-top": "tanktop", "tank-tops": "tanktop", tanks: "tanktop", "long-sleeve": "longsleeve", "long-sleeve-tee": "longsleeve", "long-sleeve-shirt": "longsleeve", "long-sleeve-t-shirt": "longsleeve" };
 const toProductType = (v: unknown): ProductType | null => {
   const n = norm(v);
   return (PRODUCT_IDS as readonly string[]).includes(n) ? (n as ProductType) : (PRODUCT_ALIASES[n] ?? null);

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PRODUCT_TYPES, type ProductType } from "@/lib/types";
 import { handle } from "@/lib/api";
 import { getRepository } from "@/lib/db";
 import { completeStep } from "@/lib/services/workflow";
@@ -9,7 +10,7 @@ export const GET = handle(async () => (await getRepository()).mockups.list());
 
 const Body = z.object({
   designId: z.string(),
-  productType: z.enum(["tshirt", "sweatshirt", "hoodie", "tumbler", "mousepad", "tote"]),
+  productType: z.enum(PRODUCT_TYPES.map((p) => p.id) as [ProductType, ...ProductType[]]),
   colors: z.array(z.object({ name: z.string().max(40), hex: z.string().regex(/^#[0-9a-fA-F]{6}$/) })).min(1).max(12),
 });
 

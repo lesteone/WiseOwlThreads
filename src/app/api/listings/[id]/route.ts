@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PRODUCT_TYPES, type ProductType } from "@/lib/types";
 import { handle } from "@/lib/api";
 import { getRepository } from "@/lib/db";
 import { saveListing } from "@/lib/services/listings";
@@ -16,7 +17,7 @@ const Patch = z
     altText: z.string().max(500),
     pricing: z.array(
       z.object({
-        productType: z.enum(["tshirt", "sweatshirt", "hoodie", "tumbler", "mousepad", "tote"]),
+        productType: z.enum(PRODUCT_TYPES.map((p) => p.id) as [ProductType, ...ProductType[]]),
         price: z.number().min(0),
         compareAt: z.number().min(0).nullable().optional(),
         rationale: z.string(),

@@ -10,6 +10,14 @@ const SHAPES: Record<ProductType, { path: string; art: { x: number; y: number; w
     path: "M150 40 L210 20 Q250 55 290 20 L350 40 L440 110 L395 180 L355 155 L355 470 L145 470 L145 155 L105 180 L60 110 Z",
     art: { x: 185, y: 110, w: 130, h: 156 },
   },
+  tanktop: {
+    path: "M175 30 L215 30 Q250 120 285 30 L325 30 Q330 120 370 160 L360 470 L140 470 L130 160 Q170 120 175 30 Z",
+    art: { x: 185, y: 170, w: 130, h: 156 },
+  },
+  longsleeve: {
+    path: "M150 40 L210 20 Q250 55 290 20 L350 40 L430 120 L460 400 L415 410 L370 190 L355 470 L145 470 L130 190 L85 410 L40 400 L70 120 Z",
+    art: { x: 185, y: 110, w: 130, h: 156 },
+  },
   sweatshirt: {
     path: "M150 45 L210 25 Q250 50 290 25 L350 45 L430 120 L455 400 L410 410 L370 190 L360 455 Q250 470 140 455 L130 190 L90 410 L45 400 L70 120 Z",
     art: { x: 185, y: 110, w: 130, h: 156 },
@@ -60,6 +68,8 @@ export const COLOR_VARIANTS: Record<ProductType, { name: string; hex: string }[]
     { name: "White", hex: "#F8F8F6" }, { name: "Natural", hex: "#EFE7DA" }, { name: "Black", hex: "#1C1C1E" }, { name: "Heather Navy", hex: "#2E3A59" },
     { name: "Forest", hex: "#2F4A3A" }, { name: "Maroon", hex: "#5C1F2A" }, { name: "Sand", hex: "#D9C8A9" }, { name: "Sage", hex: "#A3B18A" },
   ],
+  tanktop: [{ name: "Black", hex: "#1C1C1E" }, { name: "White", hex: "#F8F8F6" }, { name: "Sport Grey", hex: "#B7B8B6" }, { name: "Navy", hex: "#22304A" }, { name: "Red", hex: "#B3261E" }, { name: "Royal", hex: "#2851A3" }],
+  longsleeve: [{ name: "Black", hex: "#1C1C1E" }, { name: "White", hex: "#F8F8F6" }, { name: "Sport Grey", hex: "#B7B8B6" }, { name: "Navy", hex: "#22304A" }, { name: "Light Blue", hex: "#A9C6E3" }, { name: "Light Pink", hex: "#F0C9D2" }],
   sweatshirt: [{ name: "Ash", hex: "#E3E3E0" }, { name: "Sand", hex: "#D9C8A9" }, { name: "Black", hex: "#1C1C1E" }, { name: "Navy", hex: "#22304A" }, { name: "Dusty Rose", hex: "#C9A3A0" }, { name: "Forest", hex: "#2F4A3A" }],
   hoodie: [{ name: "Black", hex: "#1C1C1E" }, { name: "Sport Grey", hex: "#B7B8B6" }, { name: "Navy", hex: "#22304A" }, { name: "Military Green", hex: "#5B6447" }, { name: "White", hex: "#F8F8F6" }],
   tumbler: [{ name: "White", hex: "#F4F4F2" }, { name: "Black", hex: "#222225" }, { name: "Stainless", hex: "#C7CACC" }, { name: "Blush", hex: "#EBC8C4" }],

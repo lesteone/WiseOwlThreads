@@ -29,7 +29,7 @@ export function mockListing(design: Design, template: ListingTemplate, settings:
   const audience = b.audience || "anyone with great taste";
   const productLower = product.toLowerCase();
 
-  const isApparel = ["tshirt", "sweatshirt", "hoodie"].includes(b.productType);
+  const isApparel = ["tshirt", "tanktop", "longsleeve", "sweatshirt", "hoodie"].includes(b.productType);
   const etsyTitle = [
     `${phrase} ${product}`,
     `${titleCase(style)} ${titleCase(niche)} ${isApparel ? "Apparel" : "Gift"}`,
