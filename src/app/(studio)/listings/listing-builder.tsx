@@ -1,6 +1,7 @@
 "use client";
-import { AlertTriangle, Copy, FileText, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, FileText, Layers, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Artwork } from "@/components/ui/artwork";
 import { Badge } from "@/components/ui/badge";
@@ -123,6 +124,8 @@ export function ListingBuilder(p: Props) {
                 <ListingEditor
                   key={listing.id + listing.updatedAt}
                   listing={listing}
+                  design={design}
+                  designs={p.designs}
                   onSaved={(l) => setListings((xs) => xs.map((x) => (x.id === l.id ? l : x)))}
                   onDeleted={(id) => { setListings((xs) => xs.filter((x) => x.id !== id)); setListingId(null); }}
                 />
@@ -157,7 +160,7 @@ function stuffingWarnings(description: string, keywords: string[]) {
     .map(({ k, n }) => `"${k}" appears ${n}× — consider varying the wording.`);
 }
 
-function ListingEditor({ listing, onSaved, onDeleted }: { listing: Listing; onSaved: (l: Listing) => void; onDeleted: (id: string) => void }) {
+function ListingEditor({ listing, design, designs, onSaved, onDeleted }: { listing: Listing; design: Design | null; designs: Design[]; onSaved: (l: Listing) => void; onDeleted: (id: string) => void }) {
   const toast = useToast();
   const [draft, setDraft] = useState<Listing>(listing);
   const [saving, setSaving] = useState(false);
@@ -295,6 +298,7 @@ function ListingEditor({ listing, onSaved, onDeleted }: { listing: Listing; onSa
             </tbody>
           </table>
           <Button variant="ghost" size="sm" className="mt-2" onClick={() => set("pricing", [...draft.pricing, { productType: "tshirt", price: 24.99, compareAt: null, rationale: "Added manually" }])}><Plus className="size-4" />Add product</Button>
+          {design && <MakeProducts design={design} designs={designs} pricing={draft.pricing} afterRun={dirty ? () => save() : undefined} />}
         </div>
       </Card>
 
@@ -330,6 +334,79 @@ function ListingEditor({ listing, onSaved, onDeleted }: { listing: Listing; onSa
           <Button onClick={() => save()} loading={saving}><Save className="size-4" />Save listing</Button>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Turns extra rows in the pricing table (e.g. a tote and a desk mat added to a
+ * hoodie listing) into real products: each gets its own design (same artwork,
+ * or new artwork in the right shape) and listing copy, ready for Product Launch.
+ */
+function MakeProducts({ design, designs, pricing, afterRun }: { design: Design; designs: Design[]; pricing: Listing["pricing"]; afterRun?: () => Promise<void> }) {
+  const toast = useToast();
+  const router = useRouter();
+  const rootId = design.brief.derivedFrom ?? design.id;
+  const made = (t: string) => designs.some((d) => d.brief.productType === t && (d.brief.derivedFrom === rootId || d.id === rootId));
+  const extras = [...new Map(pricing.filter((r) => r.productType !== design.brief.productType).map((r) => [r.productType, r])).values()];
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(extras.filter((r) => r.rationale === "Added manually" && !made(r.productType)).map((r) => r.productType)));
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => {
+    // Newly added rows start ticked.
+    setPicked((s) => { const n = new Set(s); for (const r of extras) if (r.rationale === "Added manually" && !made(r.productType) && !done.has(r.productType)) n.add(r.productType); return n; });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [extras.map((r) => r.productType).join()]);
+  if (!extras.length) return null;
+  const todo = extras.filter((r) => picked.has(r.productType) && !made(r.productType) && !done.has(r.productType));
+
+  async function run() {
+    const created: string[] = [];
+    const noTemplate: string[] = [];
+    try {
+      for (const r of todo) {
+        const label = labelFor(PRODUCT_TYPES, r.productType);
+        setBusy(label);
+        const res = await api<{ mode: string; hasTemplate: boolean }>(`/api/designs/${design.id}/products`, { body: { productType: r.productType } });
+        created.push(`${label}${res.mode === "new-artwork" ? " (new artwork)" : ""}`);
+        if (!res.hasTemplate) noTemplate.push(label);
+        setDone((s) => new Set(s).add(r.productType));
+      }
+      toast(`Made ${created.join(", ")}. Finish and publish them in Product Launch.${noTemplate.length ? ` Add a Printify template for ${noTemplate.join(", ")} in Settings first.` : ""}`, noTemplate.length ? "info" : "success");
+    } catch (e) {
+      toast(`${(e as Error).message}${created.length ? ` (made: ${created.join(", ")})` : ""}`, "error");
+    } finally {
+      setBusy(null);
+    }
+    // Saving redraws the editor, so it happens only after the products are made; then reload the design list.
+    if (afterRun) await afterRun();
+    router.refresh();
+  }
+
+  return (
+    <div className="mt-4 rounded-xl border border-brand-200 bg-brand-50/50 p-4">
+      <div className="flex items-start gap-2">
+        <Layers className="mt-0.5 size-4 shrink-0 text-brand-600" />
+        <div className="text-sm text-zinc-700">
+          <b>Make this design on other products.</b> Rows above are price notes only; tick the products you want made from this {labelFor(PRODUCT_TYPES, design.brief.productType).toLowerCase()} design. Each gets its own listing, and new artwork when the product needs a different shape (e.g. wide desk mats). Then finish and publish them in Product Launch.
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {extras.map((r) => {
+          const isMade = made(r.productType) || done.has(r.productType);
+          const on = picked.has(r.productType);
+          return (
+            <button key={r.productType} disabled={isMade || !!busy} onClick={() => setPicked((s) => { const n = new Set(s); if (n.has(r.productType)) n.delete(r.productType); else n.add(r.productType); return n; })} className={cn("rounded-full border px-3 py-1 text-xs font-medium", isMade ? "border-emerald-200 bg-emerald-50 text-emerald-700" : on ? "border-brand-500 bg-white text-brand-700" : "border-zinc-200 bg-white text-zinc-500")}>
+              {(isMade || on) && <Check className="mr-1 inline size-3" />}
+              {labelFor(PRODUCT_TYPES, r.productType)}{isMade ? " · made" : ""}
+            </button>
+          );
+        })}
+        <Button size="sm" className="ml-auto" disabled={!todo.length} loading={!!busy} onClick={run}>
+          {busy ? `Making ${busy}…` : `Make ${todo.length || ""} product${todo.length === 1 ? "" : "s"}`}
+        </Button>
+        {(done.size > 0 || extras.some((r) => made(r.productType))) && <Link href="/launch" className={buttonClass("secondary", "sm")}>Open Product Launch</Link>}
+      </div>
     </div>
   );
 }

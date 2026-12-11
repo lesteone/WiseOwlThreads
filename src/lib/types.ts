@@ -141,6 +141,8 @@ export interface DesignBrief {
   productType: ProductType;
   placement: PrintPlacement;
   instructions: string;
+  /** Set on a design made from another one for a different product (e.g. the tote version of a hoodie design). */
+  derivedFrom?: string;
 }
 
 export interface DesignProject {
