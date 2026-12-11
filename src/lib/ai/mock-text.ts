@@ -199,3 +199,62 @@ export function mockThemeIdeas(theme: string, count: number): { text: string; co
     return { text: text.slice(0, 60), concept };
   });
 }
+
+// ── Social posts (simulator) ─────────────────────────────────
+
+export interface SocialSource {
+  listingId: number;
+  title: string;
+  tags: string[];
+  section: string;
+  theme: string;
+  price: number;
+}
+
+export interface SocialDraft {
+  listingId: number;
+  platform: "pinterest" | "instagram" | "tiktok";
+  title: string;
+  text: string;
+  hashtags: string[];
+  altText: string;
+  keywords: string[];
+  videoIdea: string;
+}
+
+const hashify = (s: string) => "#" + s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+export function mockSocialPosts(sources: SocialSource[], platforms: SocialDraft["platform"][], shopName: string): SocialDraft[] {
+  const out: SocialDraft[] = [];
+  for (const s of sources) {
+    const name = s.title.split(/\s[-–|·]\s|,/)[0].trim().slice(0, 60);
+    const item = s.section.replace(/s?( & .*)?$/, "").toLowerCase();
+    const fans = s.theme === "Gift Ideas" ? "anyone who likes something a little different" : `anyone who loves ${s.theme.toLowerCase()}`;
+    const style = s.theme === "Gift Ideas" ? "" : `${s.theme.toLowerCase()} `;
+    const kw = [...new Set([...s.tags.slice(0, 6), `${s.theme} gift`.toLowerCase(), item])].slice(0, 8);
+    const tags = [...new Set([s.theme, s.section, "Etsy finds", "gift idea", ...s.tags.slice(0, 6)].map(hashify))].filter((t) => t.length > 2).slice(0, 12);
+    for (const p of platforms) {
+      if (p === "pinterest")
+        out.push({
+          listingId: s.listingId, platform: p, hashtags: [], keywords: kw, videoIdea: "",
+          title: `${name} | ${style}${item} gift`.slice(0, 100),
+          text: `${name}: an original ${style}${item} design, printed to order. A fun gift for ${fans}. Tap through to see sizes and colours in the ${shopName} Etsy shop.`,
+          altText: `${name} design shown on a ${item}.`,
+        });
+      if (p === "instagram")
+        out.push({
+          listingId: s.listingId, platform: p, keywords: [], videoIdea: "", altText: `${name} design shown on a ${item}.`, hashtags: tags,
+          title: `${name} 🔥`,
+          text: `New drop: ${name}. Original ${style}art on a ${item}, made to order just for you.\n\nWho are you tagging? 👇\n\nLink in bio → ${shopName} on Etsy.`,
+        });
+      if (p === "tiktok")
+        out.push({
+          listingId: s.listingId, platform: p, keywords: [], altText: "", hashtags: tags.slice(0, 5),
+          title: `POV: you finally found ${style}merch that isn't boring`,
+          text: `${name} ${item} 👀 Link in bio.`,
+          videoIdea: `7–10s clip: start close on the design, pull back to show the ${item} in use (garage, desk or outdoors), on-screen text with the hook, trending audio.`,
+        });
+    }
+  }
+  return out;
+}

@@ -2,9 +2,9 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { config, isOpenAIEnabled } from "../config";
 import { DEFAULT_SETTINGS, SAMPLE_TRENDS } from "../sample-data";
-import type { AppSettings } from "../types";
+import type { AppSettings, SocialStore } from "../types";
 import { uid } from "../utils";
-import type { Collection, Repository, StoredCredential } from "./repository";
+import { EMPTY_SOCIAL, type Collection, type Repository, type StoredCredential } from "./repository";
 
 /**
  * Supabase backend. Tables mirror the domain types with snake_case columns
@@ -63,6 +63,11 @@ function collection<T extends { id: string }>(sb: SupabaseClient, table: string,
 export function createSupabaseRepository(sb: SupabaseClient, userId: string): Repository {
   const bucket = config.supabase.bucket;
   const trends = collection<import("../types").TrendIdea>(sb, "trend_ideas", userId);
+  // Social Planner data shares the user_settings row (under "social") so no migration is needed.
+  const rawSettings = async () => {
+    const row = check(await sb.from("user_settings").select("data").eq("user_id", userId).maybeSingle());
+    return ((row?.data as Record<string, unknown>) ?? {}) as Record<string, unknown> & { social?: unknown };
+  };
   return {
     backend: "supabase",
     userId,
@@ -84,12 +89,25 @@ export function createSupabaseRepository(sb: SupabaseClient, userId: string): Re
     mockups: collection(sb, "mockups", userId),
     settings: {
       async get() {
-        const row = check(await sb.from("user_settings").select("data").eq("user_id", userId).maybeSingle());
-        return { ...DEFAULT_SETTINGS, ...((row?.data as Partial<AppSettings>) ?? {}) };
+        const { social: _private, ...data } = await rawSettings();
+        return { ...DEFAULT_SETTINGS, ...(data as Partial<AppSettings>) };
       },
       async save(s) {
-        check(await sb.from("user_settings").upsert({ user_id: userId, data: s, updated_at: new Date().toISOString() }));
-        return s;
+        // Keep the server-only Social Planner data that lives in the same row.
+        const { social } = await rawSettings();
+        const { social: _ignored, ...clean } = s as AppSettings & { social?: unknown };
+        check(await sb.from("user_settings").upsert({ user_id: userId, data: social ? { ...clean, social } : clean, updated_at: new Date().toISOString() }));
+        return clean as AppSettings;
+      },
+    },
+    social: {
+      async get() {
+        const { social } = await rawSettings();
+        return { ...EMPTY_SOCIAL, ...((social as Partial<SocialStore>) ?? {}) };
+      },
+      async save(social) {
+        const data = await rawSettings();
+        check(await sb.from("user_settings").upsert({ user_id: userId, data: { ...data, social }, updated_at: new Date().toISOString() }));
       },
     },
     credentials: {

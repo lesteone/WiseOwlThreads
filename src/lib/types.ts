@@ -283,10 +283,58 @@ export interface AppSettings {
 
 /** Read-only integration status reported by the server. Never contains secrets. */
 export interface IntegrationStatus {
-  id: "openai" | "supabase" | "shopify" | "etsy" | "print";
+  id: "openai" | "supabase" | "shopify" | "etsy" | "print" | "pinterest";
   name: string;
   configured: boolean;
   mode: "live" | "mock" | "not-connected";
   detail: string;
   envVars: string[];
+}
+
+// ── Social Planner ───────────────────────────────────────────
+
+export const SOCIAL_PLATFORMS = [
+  { id: "pinterest", label: "Pinterest" },
+  { id: "instagram", label: "Instagram" },
+  { id: "tiktok", label: "TikTok" },
+] as const;
+export type SocialPlatform = (typeof SOCIAL_PLATFORMS)[number]["id"];
+
+/** One planned social post for one live Etsy listing. Drafts only: nothing is posted without an explicit, confirmed action. */
+export interface SocialPost {
+  id: string;
+  platform: SocialPlatform;
+  listingId: number;
+  listingTitle: string;
+  listingUrl: string;
+  imageUrl: string | null;
+  section: string;
+  /** Pin title (Pinterest) or hook line (Instagram/TikTok). */
+  title: string;
+  /** Pin description or caption, without hashtags. */
+  text: string;
+  hashtags: string[];
+  /** Pinterest: board name, alt text and search keywords. */
+  board: string;
+  altText: string;
+  keywords: string[];
+  /** TikTok/Reels: what to film. */
+  videoIdea: string;
+  status: "draft" | "approved" | "posted";
+  /** ISO date-time (UTC) the post is planned for. */
+  scheduledFor: string | null;
+  postedAt: string | null;
+  externalUrl: string | null;
+  /** When it was last included in a Pinterest CSV export. */
+  exportedAt: string | null;
+  /** True when written by the built-in simulator instead of the AI model. */
+  simulated: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Server-only. Pinterest tokens are encrypted and never sent to the browser. */
+export interface SocialStore {
+  posts: SocialPost[];
+  pinterest: { username: string; connectedAt: string; scopes: string[]; tokens: string; sandbox: boolean } | null;
 }

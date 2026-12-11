@@ -1,4 +1,4 @@
-import type { AppSettings, Design, DesignProject, LaunchWorkflow, Listing, Mockup, TrendIdea } from "../types";
+import type { AppSettings, Design, DesignProject, LaunchWorkflow, Listing, Mockup, SocialStore, TrendIdea } from "../types";
 
 /** Minimal CRUD contract every storage backend implements. */
 export interface Collection<T extends { id: string }> {
@@ -26,6 +26,8 @@ export interface Repository {
   workflows: Collection<LaunchWorkflow>;
   mockups: Collection<Mockup>;
   settings: { get(): Promise<AppSettings>; save(s: AppSettings): Promise<AppSettings> };
+  /** Social Planner posts and the Pinterest connection. Server-only (kept out of `settings`). */
+  social: { get(): Promise<SocialStore>; save(s: SocialStore): Promise<void> };
   credentials: {
     get(provider: "etsy"): Promise<StoredCredential | null>;
     save(provider: "etsy", cred: StoredCredential): Promise<void>;
@@ -35,5 +37,7 @@ export interface Repository {
   saveImage(key: string, data: Buffer, contentType: string): Promise<string>;
   deleteImage(url: string): Promise<void>;
 }
+
+export const EMPTY_SOCIAL: SocialStore = { posts: [], pinterest: null };
 
 export const byNewest = <T extends { createdAt: string }>(a: T, b: T) => b.createdAt.localeCompare(a.createdAt);

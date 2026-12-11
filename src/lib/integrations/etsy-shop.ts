@@ -36,6 +36,7 @@ export interface EtsyImage {
   listing_id: number;
   url_170x135: string;
   url_570xN: string;
+  url_fullxfull?: string;
   rank?: number;
 }
 export interface EtsyShopListing {

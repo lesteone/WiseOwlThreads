@@ -5,9 +5,9 @@ import path from "path";
 import { generateMockArtwork } from "../ai/mock-artwork";
 import { mockListing } from "../ai/mock-text";
 import { DEFAULT_SETTINGS, SAMPLE_BRIEFS, SAMPLE_TRENDS } from "../sample-data";
-import { WORKFLOW_STEPS, type AppSettings, type Design, type DesignProject, type LaunchWorkflow, type Listing, type Mockup, type TrendIdea } from "../types";
+import { WORKFLOW_STEPS, type AppSettings, type Design, type DesignProject, type LaunchWorkflow, type Listing, type Mockup, type SocialStore, type TrendIdea } from "../types";
 import { nowISO, uid } from "../utils";
-import { byNewest, type Collection, type Repository, type StoredCredential } from "./repository";
+import { byNewest, EMPTY_SOCIAL, type Collection, type Repository, type StoredCredential } from "./repository";
 
 /**
  * Local development backend: a single JSON file in ./.data plus image files.
@@ -30,6 +30,7 @@ interface DB {
   mockups: Mockup[];
   settings: AppSettings;
   credentials?: Record<string, StoredCredential>;
+  social?: SocialStore;
 }
 
 // Shared via globalThis: Next bundles pages and route handlers separately, so
@@ -71,7 +72,7 @@ function mutate<R>(fn: (db: DB) => R | Promise<R>): Promise<R> {
   return run;
 }
 
-function collection<K extends keyof Omit<DB, "settings" | "credentials">>(key: K): Collection<DB[K][number]> {
+function collection<K extends keyof Omit<DB, "settings" | "credentials" | "social">>(key: K): Collection<DB[K][number]> {
   type T = DB[K][number];
   return {
     async list() {
@@ -161,6 +162,12 @@ export function createLocalRepository(): Repository {
         return { ...DEFAULT_SETTINGS, ...s };
       },
       save: (s) => mutate((db) => (db.settings = s)),
+    },
+    social: {
+      async get() {
+        return (await load()).social ?? { ...EMPTY_SOCIAL, posts: [] };
+      },
+      save: (s) => mutate((db) => void (db.social = s)),
     },
     credentials: {
       async get(provider) {

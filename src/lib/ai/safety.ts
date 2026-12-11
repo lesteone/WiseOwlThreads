@@ -20,7 +20,7 @@ const BLOCKED_TERMS = [
   "star wars", "jedi", "darth vader", "yoda", "pokemon", "pikachu", "hello kitty", "sanrio", "nintendo", "mario", "zelda",
   "harry potter", "hogwarts", "lord of the rings", "game of thrones", "simpsons", "looney tunes", "bugs bunny", "snoopy",
   "peanuts", "sesame street", "barbie", "taylor swift", "swiftie", "eras tour", "grinch", "dr. seuss", "dr seuss",
-  "stranger things", "friends tv", "the office", "bluey", "paw patrol", "minecraft", "fortnite", "sonic the hedgehog",
+  "frida kahlo", "stranger things", "friends tv", "the office", "bluey", "paw patrol", "minecraft", "fortnite", "sonic the hedgehog",
 ];
 
 export interface SafetyResult {

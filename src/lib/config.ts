@@ -22,6 +22,7 @@ export const config = {
     apiVersion: env("SHOPIFY_API_VERSION") || "2025-10",
   },
   etsy: { apiKey: env("ETSY_API_KEY"), secret: env("ETSY_SHARED_SECRET"), shopId: env("ETSY_SHOP_ID") },
+  pinterest: { appId: env("PINTEREST_APP_ID"), secret: env("PINTEREST_APP_SECRET"), sandbox: env("PINTEREST_SANDBOX") === "true" },
   print: { provider: env("PRINT_PROVIDER"), apiKey: env("PRINT_PROVIDER_API_KEY") },
 };
 
@@ -30,6 +31,8 @@ export const isOpenAIEnabled = () => !!config.openai.apiKey && !config.forceMock
 export const isEtsyMarketEnabled = () => !!config.etsy.apiKey && !!config.etsy.secret;
 /** Printify uses PRINT_PROVIDER=printify + PRINT_PROVIDER_API_KEY (a Printify personal access token). */
 export const isPrintifyEnabled = () => config.print.provider.toLowerCase() === "printify" && !!config.print.apiKey;
+/** Pinterest API app (developers.pinterest.com). Optional: the Social Planner's CSV export works without it. */
+export const isPinterestEnabled = () => !!config.pinterest.appId && !!config.pinterest.secret;
 export const isSupabaseEnabled = () => !!config.supabase.url && !!config.supabase.anonKey;
 
 export function getIntegrationStatuses(): IntegrationStatus[] {
@@ -39,6 +42,7 @@ export function getIntegrationStatuses(): IntegrationStatus[] {
   const etsy = isEtsyMarketEnabled();
   const print = !!config.print.provider && !!config.print.apiKey;
   const printify = isPrintifyEnabled();
+  const pinterest = isPinterestEnabled();
   return [
     {
       id: "openai",
@@ -91,6 +95,16 @@ export function getIntegrationStatuses(): IntegrationStatus[] {
           ? `${config.print.provider} isn't supported yet — only PRINT_PROVIDER=printify is wired up.`
           : "Not connected. Set PRINT_PROVIDER=printify and PRINT_PROVIDER_API_KEY to a Printify personal access token.",
       envVars: ["PRINT_PROVIDER", "PRINT_PROVIDER_API_KEY"],
+    },
+    {
+      id: "pinterest",
+      name: "Pinterest API",
+      configured: pinterest,
+      mode: pinterest ? "live" : "not-connected",
+      detail: pinterest
+        ? `App keys detected${config.pinterest.sandbox ? " (sandbox: pins are only visible to you)" : ""}. Connect your account on the Social Planner page; pins are only created when you confirm.`
+        : "Optional. Without it, export pins as a CSV from the Social Planner and upload them in Pinterest (Settings → Bulk create Pins).",
+      envVars: ["PINTEREST_APP_ID", "PINTEREST_APP_SECRET", "PINTEREST_SANDBOX"],
     },
   ];
 }

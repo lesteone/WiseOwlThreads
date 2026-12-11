@@ -4,7 +4,8 @@ import { z } from "zod";
 import { config, isOpenAIEnabled } from "../config";
 import { DESIGN_STYLES, PRODUCT_TYPES, SEASONS, type AppSettings, type Design, type DesignBrief, type ListingTemplate, type ProductType } from "../types";
 import { generateMockArtwork, PRINT_H, PRINT_W } from "./mock-artwork";
-import { mockListing, mockThemeIdeas, mockTrends, type ListingDraft, type TrendDraft } from "./mock-text";
+import { mockListing, mockSocialPosts, mockThemeIdeas, mockTrends, type ListingDraft, type SocialDraft, type SocialSource, type TrendDraft } from "./mock-text";
+export type { SocialDraft, SocialSource } from "./mock-text";
 import { calendarForPrompt } from "../seasonal";
 import { keyedBackgroundPrompt, pickKeyColor, removeKeyedBackground } from "./background";
 import { buildImagePrompt, buildListingSystemPrompt, buildListingUserPrompt } from "./prompts";
@@ -38,6 +39,8 @@ export interface AIProvider {
   generateTrends(filters: { niche?: string; season?: string; aesthetic?: string; audience?: string; count?: number }): Promise<TrendDraft[]>;
   /** Several distinct design ideas (phrase + artwork concept) that share one theme. */
   generateThemeIdeas(theme: string, count: number): Promise<ThemeIdea[]>;
+  /** Social post copy for live listings, one per listing per platform. */
+  generateSocialPosts(sources: SocialSource[], platforms: SocialDraft["platform"][], settings: AppSettings): Promise<SocialDraft[]>;
 }
 
 export interface ThemeIdea {
@@ -72,6 +75,9 @@ const mockProvider: AIProvider = {
   },
   async generateThemeIdeas(theme, count) {
     return mockThemeIdeas(theme, count);
+  },
+  async generateSocialPosts(sources, platforms, settings) {
+    return mockSocialPosts(sources, platforms, settings.brand.name || "our");
   },
 };
 
@@ -361,8 +367,61 @@ Return ONLY JSON: {"ideas":[{"text":"...","concept":"..."}]}`;
       if (!ideas.length) throw new z.ZodError([{ code: "custom", path: ["ideas"], message: "No usable ideas", input: null }]);
       return ideas.slice(0, count);
     },
+    async generateSocialPosts(sources, platforms, settings) {
+      const shop = settings.brand.name || "our shop";
+      const system = `You write social media posts that promote live Etsy listings of ${shop}, a small print-on-demand shop. Brand voice: ${settings.brand.voice || "friendly, playful, enthusiast"}.
+For EVERY listing in the input, write one post for EACH of these platforms: ${platforms.join(", ")}.
+Platform rules:
+- pinterest: "title" is a keyword-rich pin title people would search for (max 90 chars, no hashtags, no emoji). "text" is the pin description: 2–3 natural sentences (200–400 chars) that work the item's search phrases in, say it is an original design printed to order, and end with a soft call to action. "keywords": 5–8 lowercase search phrases. "altText": one plain sentence describing the product image for screen readers. "hashtags": [].
+- instagram: "title" is a short scroll-stopping hook (max 60 chars, emoji ok). "text" is the caption WITHOUT hashtags: 2–4 short lines, a question or tag-a-friend prompt, and "Link in bio" (never paste URLs). "hashtags": 10–15 relevant community hashtags mixing big and niche tags. "altText": one sentence.
+- tiktok: "title" is the on-screen hook text (max 70 chars). "text" is a 1–2 line caption without hashtags. "hashtags": 4–6. "videoIdea": one or two sentences on what to film in 7–15 seconds using the product (setting, shot, reveal) that a solo seller can shoot on a phone.
+Rules:
+- Use the listing's "theme" and "section" to pitch it to the right community (e.g. car enthusiasts, gamers, cosy winter lovers) and as a gift.
+- Never mention or tag trademarked brands, car makers, model names, chassis codes, sports teams, characters or celebrities, even if a tag hints at one.
+- Do not invent facts (materials, sizes, discounts, shipping times, reviews). Do not include prices or URLs.
+- Vary wording across listings; no two posts may share a title.
+Return ONLY JSON: {"posts":[{"listingId":123,"platform":"pinterest","title":"","text":"","hashtags":[],"altText":"","keywords":[],"videoIdea":""}]}`;
+      const user = JSON.stringify({ listings: sources.map((s) => ({ listingId: s.listingId, title: s.title, tags: s.tags, section: s.section, theme: s.theme })) });
+      const posts = await json(SocialPostsSchema, system, user);
+      const ids = new Set(sources.map((s) => s.listingId));
+      return posts.filter((p) => ids.has(p.listingId) && platforms.includes(p.platform) && (p.title || p.text));
+    },
   };
 }
+
+const SOCIAL_PLATFORM_IDS = ["pinterest", "instagram", "tiktok"] as const;
+export const SocialPostsSchema = z
+  .object({
+    posts: z
+      .array(
+        z
+          .object({
+            listingId: z.coerce.number(),
+            platform: lenientEnum(SOCIAL_PLATFORM_IDS, "instagram"),
+            title: text,
+            text: text,
+            hashtags: strArray(15),
+            altText: text,
+            keywords: strArray(10),
+            videoIdea: text,
+          })
+          .loose(),
+      )
+      .optional()
+      .default([]),
+  })
+  .loose()
+  .transform((o) =>
+    o.posts.map((p) => ({
+      ...p,
+      title: p.title.trim().slice(0, 100),
+      text: p.text.trim().slice(0, 2000),
+      altText: p.altText.trim().slice(0, 500),
+      videoIdea: p.videoIdea.trim().slice(0, 500),
+      hashtags: p.hashtags.map((h) => "#" + h.replace(/^#+/, "").replace(/\s+/g, "")).filter((h) => h.length > 1),
+      keywords: p.keywords.map((k) => k.replace(/^#+/, "").toLowerCase()),
+    })),
+  );
 
 let cached: AIProvider | null = null;
 export function getAIProvider(): AIProvider {
