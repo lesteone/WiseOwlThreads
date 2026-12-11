@@ -1,5 +1,5 @@
 "use client";
-import { AlertTriangle, CheckCircle2, EyeOff, FolderTree, Search, ExternalLink, Eye, Heart, Link2Off, RefreshCw, ShoppingBag, Star, Store } from "lucide-react";
+import { AlertTriangle, CheckCircle2, EyeOff, ImageUp, FolderTree, Search, ExternalLink, Eye, Heart, Link2Off, RefreshCw, ShoppingBag, Star, Store } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Badge, type BadgeTone } from "@/components/ui/badge";
@@ -34,6 +34,8 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
   const [deactivating, setDeactivating] = useState(false);
   const [query, setQuery] = useState("");
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
+  const [confirmPhotos, setConfirmPhotos] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState<{ done: number; total: number } | null>(null);
   const [deletePrintify, setDeletePrintify] = useState(false);
   const [organizing, setOrganizing] = useState(false);
   const [orgBusy, setOrgBusy] = useState(false);
@@ -86,6 +88,30 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
       toast((e as Error).message, "error");
     } finally {
       setDeactivating(false);
+    }
+  }
+  const photoTargets = data.listings.filter((l) => picked.has(l.id) && l.state === "active" && l.printify === "linked");
+  async function replacePhotos() {
+    const ids = photoTargets.map((l) => l.id);
+    setPhotoBusy({ done: 0, total: ids.length });
+    let ok = 0;
+    const failed: string[] = [];
+    try {
+      // A few at a time: each listing downloads and uploads several photos.
+      for (let i = 0; i < ids.length; i += 3) {
+        const r = await api<{ results: { id: number; ok: boolean; error?: string }[] }>("/api/integrations/etsy/listings", { method: "POST", body: { action: "photos", listingIds: ids.slice(i, i + 3), confirm: true } });
+        ok += r.results.filter((x) => x.ok).length;
+        failed.push(...r.results.filter((x) => !x.ok).map((x) => x.error ?? "Failed"));
+        setPhotoBusy({ done: Math.min(i + 3, ids.length), total: ids.length });
+      }
+      toast(failed.length ? `Updated photos on ${ok}; ${failed.length} failed: ${failed[0]}` : `Updated photos on ${ok} listing${ok === 1 ? "" : "s"}. Etsy can take a few minutes to show them.`, failed.length ? "error" : "success");
+      setPicked(new Set());
+      setConfirmPhotos(false);
+      router.refresh();
+    } catch (e) {
+      toast(`${(e as Error).message}${ok ? ` (${ok} were updated before this)` : ""}`, "error");
+    } finally {
+      setPhotoBusy(null);
     }
   }
   const totalViews = data.listings.filter((l) => l.state === "active").reduce((s, l) => s + l.views, 0);
@@ -232,7 +258,10 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
             <Button variant="ghost" size="sm" onClick={() => setPicked((p) => { const n = new Set(p); for (const l of shownActive) { if (allShownPicked) n.delete(l.id); else n.add(l.id); } return n; })}>{allShownPicked ? "Unselect shown" : `Select ${shownActive.length} shown`}</Button>
           )}
           {selectable && picked.size > 0 && (connection.canEdit ? (
-            <Button variant="secondary" onClick={() => { setDeletePrintify(false); setConfirmDeactivate(true); }} loading={deactivating}><EyeOff className="size-4" />Deactivate selected ({picked.size})</Button>
+            <>
+              <Button variant="secondary" disabled={!photoTargets.length} onClick={() => setConfirmPhotos(true)} loading={!!photoBusy} title="Replace the Etsy photos with the product's current Printify mockups"><ImageUp className="size-4" />Update photos ({photoTargets.length})</Button>
+              <Button variant="secondary" onClick={() => { setDeletePrintify(false); setConfirmDeactivate(true); }} loading={deactivating}><EyeOff className="size-4" />Deactivate selected ({picked.size})</Button>
+            </>
           ) : (
             <a href="/api/integrations/etsy/connect" className={buttonClass("secondary")} title="MerchFlow needs one extra Etsy permission to deactivate listings"><Store className="size-4" />Reconnect Etsy to deactivate</a>
           ))}
@@ -295,6 +324,15 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
             </tbody>
           </table>
         </Card>
+      )}
+      {confirmPhotos && (
+        <Modal open onClose={() => !photoBusy && setConfirmPhotos(false)} title={`Update photos on ${photoTargets.length} listing${photoTargets.length === 1 ? "" : "s"}?`} footer={<><Button variant="ghost" disabled={!!photoBusy} onClick={() => setConfirmPhotos(false)}>Cancel</Button><Button onClick={replacePhotos} disabled={!photoTargets.length} loading={!!photoBusy}><ImageUp className="size-4" />{photoBusy ? `Updating ${photoBusy.done}/${photoBusy.total}…` : `Update ${photoTargets.length}`}</Button></>}>
+          <div className="space-y-3 p-5 text-sm">
+            <ul className="max-h-60 list-disc space-y-0.5 overflow-y-auto pl-5 text-xs text-zinc-600">{photoTargets.map((l) => <li key={l.id}>{l.title}</li>)}</ul>
+            <p className="text-zinc-600">Replaces each listing&apos;s photos on Etsy with the product&apos;s current mockups from Printify (the ones selected for publishing, main photo first). Old photos beyond those are removed. Title, description, price, tags and reviews stay as they are.</p>
+            {picked.size > photoTargets.length && <p className="text-xs text-amber-700">{picked.size - photoTargets.length} selected listing{picked.size - photoTargets.length === 1 ? " isn't" : "s aren't"} active and linked to Printify, so {picked.size - photoTargets.length === 1 ? "it's" : "they're"} skipped.</p>}
+          </div>
+        </Modal>
       )}
       {confirmDeactivate && (
         <Modal open onClose={() => !deactivating && setConfirmDeactivate(false)} title={`Deactivate ${picked.size} listing${picked.size === 1 ? "" : "s"} on Etsy?`} footer={<><Button variant="ghost" disabled={deactivating} onClick={() => setConfirmDeactivate(false)}>Cancel</Button><Button onClick={deactivate} loading={deactivating}><EyeOff className="size-4" />Deactivate {picked.size}</Button></>}>

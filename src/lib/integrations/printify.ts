@@ -61,7 +61,7 @@ export interface PrintifyProduct {
   external?: { id: string; handle?: string } | null;
   variants: PrintifyVariant[];
   print_areas: PrintifyPrintArea[];
-  images?: { src: string; is_default?: boolean; position?: string }[];
+  images?: { src: string; is_default?: boolean; position?: string; is_selected_for_publishing?: boolean; variant_ids?: number[] }[];
   created_at?: string;
 }
 export interface PrintifyUpload {

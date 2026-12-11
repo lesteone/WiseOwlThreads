@@ -238,3 +238,27 @@ export const setListingSection = (shopId: number, listingId: number, sectionId: 
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ shop_section_id: String(sectionId) }),
   });
+
+// ── Listing photos (listings_w) ──────────────────────────────
+
+export interface EtsyListingImage {
+  listing_image_id: number;
+  rank: number;
+  created_timestamp: number;
+}
+
+export const getListingImages = async (listingId: number) => (await get<{ results: EtsyListingImage[] }>(`/application/listings/${listingId}/images`)).results;
+
+/** Uploads a photo at `rank`, replacing the photo already in that position. */
+export function uploadListingImage(shopId: number, listingId: number, accessToken: string, data: Buffer, fileName: string, rank: number) {
+  const form = new FormData();
+  form.append("image", new Blob([new Uint8Array(data)], { type: "image/jpeg" }), fileName);
+  form.append("rank", String(rank));
+  form.append("overwrite", "true");
+  return get<EtsyListingImage>(`/application/shops/${shopId}/listings/${listingId}/images`, accessToken, { method: "POST", body: form });
+}
+
+export async function deleteListingImage(shopId: number, listingId: number, imageId: number, accessToken: string) {
+  const res = await fetch(`${API}/application/shops/${shopId}/listings/${listingId}/images/${imageId}`, { method: "DELETE", headers: headers(accessToken), cache: "no-store" });
+  if (!res.ok && res.status !== 404) throw new EtsyApiError(`Etsy couldn't remove an old photo (${res.status}).`, res.status);
+}

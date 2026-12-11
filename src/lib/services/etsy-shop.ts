@@ -3,7 +3,7 @@ import { config, isEtsyMarketEnabled, isPrintifyEnabled } from "../config";
 import { decrypt, encrypt } from "../crypto";
 import type { Repository } from "../db";
 import { EtsyApiError } from "../integrations/etsy-market";
-import { deleteProduct, getBlueprint, listProducts, listShops } from "../integrations/printify";
+import { deleteProduct, getBlueprint, getProduct, listProducts, listShops } from "../integrations/printify";
 import {
   attachImages,
   createSection,
@@ -14,6 +14,9 @@ import {
   getReceipts,
   getShop,
   getShopListings,
+  getListingImages,
+  uploadListingImage,
+  deleteListingImage,
   refreshTokens,
   type EtsyMoney,
   type EtsyReceipt,
@@ -383,4 +386,59 @@ export async function organizeIntoSections(repo: Repository, plan: { listingId: 
     }
   }
   return { created, results };
+}
+
+const MAX_PHOTOS = 10; // Etsy's limit per listing
+
+/**
+ * Replaces the photos of the given ACTIVE, Printify-linked listings with the
+ * product's current Printify mockups (the ones selected for publishing, main
+ * one first). Each upload overwrites the photo at that position; any extra old
+ * photos after the last new one are removed. Only called from an explicit,
+ * confirmed user action. Titles, prices and everything else stay as they are.
+ */
+export async function replaceListingPhotos(repo: Repository, listingIds: number[]) {
+  const conn = await getEtsyConnection(repo);
+  if (!conn) throw new EtsyApiError("Connect your Etsy shop first.", 401);
+  if (!canEditListings(conn)) throw new EtsyApiError("Reconnect Etsy to allow MerchFlow to change listings.", 403);
+  const links = await printifyLinks();
+  if (!links) throw new EtsyApiError("Printify isn't connected, so there are no mockups to copy.", 409);
+  const active = new Set((await getShopListings(conn.shopId, conn.accessToken, ["active"])).map((l) => l.listing_id));
+  const results: { id: number; ok: boolean; photos?: number; removed?: number; leftOver?: number; error?: string }[] = [];
+  for (const id of listingIds) {
+    const link = links.get(String(id));
+    if (!active.has(id)) { results.push({ id, ok: false, error: "Not an active listing in your shop." }); continue; }
+    if (!link) { results.push({ id, ok: false, error: "Not linked to a Printify product." }); continue; }
+    try {
+      const product = await getProduct(link.shopId, link.productId);
+      const picked = (product.images ?? []).filter((i) => i.is_selected_for_publishing !== false);
+      const ordered = [...picked.filter((i) => i.is_default), ...picked.filter((i) => !i.is_default)].slice(0, MAX_PHOTOS);
+      if (!ordered.length) { results.push({ id, ok: false, error: "The Printify product has no mockups selected." }); continue; }
+      // Download everything first so a failed download never leaves a half-replaced listing.
+      const files = await Promise.all(
+        ordered.map(async (img, i) => {
+          const res = await fetch(img.src, { cache: "no-store" });
+          if (!res.ok) throw new Error(`Couldn't download Printify mockup ${i + 1} (${res.status}).`);
+          return Buffer.from(await res.arrayBuffer());
+        }),
+      );
+      for (let i = 0; i < files.length; i++) await uploadListingImage(conn.shopId, id, conn.accessToken, files[i], `${link.productId}-${i + 1}.jpg`, i + 1);
+      // Extra old photos after the new ones: best effort, the new photos are already in place.
+      let removed = 0;
+      let leftOver = 0;
+      for (const old of (await getListingImages(id).catch(() => [])).filter((x) => x.rank > files.length)) {
+        try {
+          await deleteListingImage(conn.shopId, id, old.listing_image_id, conn.accessToken);
+          removed++;
+        } catch {
+          leftOver++;
+        }
+      }
+      results.push({ id, ok: true, photos: files.length, removed, leftOver });
+    } catch (e) {
+      results.push({ id, ok: false, error: e instanceof Error ? e.message : "Failed" });
+      if (e instanceof EtsyApiError && (e.status === 401 || e.status === 403 || e.status === 429)) break;
+    }
+  }
+  return results;
 }
