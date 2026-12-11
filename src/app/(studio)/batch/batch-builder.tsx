@@ -1,5 +1,5 @@
 "use client";
-import { CheckCircle2, FolderOpen, Layers, Loader2, RefreshCw, Rocket, Send, Sparkles, Trash2, Wand2, XCircle } from "lucide-react";
+import { CheckCircle2, FolderOpen, ImageUp, Layers, Loader2, RefreshCw, Rocket, Send, Sparkles, Trash2, Wand2, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Artwork } from "@/components/ui/artwork";
@@ -15,6 +15,7 @@ import { api } from "@/lib/client-api";
 import { seasonLabel, seasonStatus } from "@/lib/seasonal";
 import { artworkShape, isApparelType, PRODUCT_CATEGORIES, PRODUCT_TYPES, productInfo, type ArtworkShape, type Design, type DesignBrief, type DesignStyle, type Listing, type PrintPlacement, type ProductType, type Season, type TrendIdea } from "@/lib/types";
 import { labelFor } from "@/lib/utils";
+import { UploadModal } from "./upload-modal";
 
 type Status = "queued" | "designing" | "review" | "approving" | "approved" | "writing" | "listed" | "reviewed" | "sending" | "sent" | "error";
 interface Item {
@@ -90,6 +91,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
   const [custom, setCustom] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const itemsRef = useRef(items);
   itemsRef.current = items;
   useWakeLock(!!busy);
@@ -365,7 +367,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
         eyebrow="Create"
         title="Batch Builder"
         description={`Turn a theme or a set of ideas into finished listings for several products in one pass: designs → your approval → listing copy → your review → unpublished Printify products. Publishing stays a separate, confirmed step in the Launch Center.`}
-        actions={items.length > 0 && <><Button variant="secondary" disabled={!!busy} onClick={() => setImporting(true)}><FolderOpen className="size-4" />Add existing designs</Button><Button variant="ghost" disabled={!!busy} onClick={() => { if (confirm("Start a new batch? Designs and listings already created stay in My Designs and the Launch Center.")) setItems([]); }}>Start new batch</Button></>}
+        actions={items.length > 0 && <><Button variant="secondary" disabled={!!busy} onClick={() => setUploading(true)}><ImageUp className="size-4" />Upload images</Button><Button variant="secondary" disabled={!!busy} onClick={() => setImporting(true)}><FolderOpen className="size-4" />Add existing designs</Button><Button variant="ghost" disabled={!!busy} onClick={() => { if (confirm("Start a new batch? Designs and listings already created stay in My Designs and the Launch Center.")) setItems([]); }}>Start new batch</Button></>}
       />
 
       {items.length === 0 ? (
@@ -404,12 +406,11 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
             </div>
           </Card>
           <div className="space-y-5">
-          {library.length > 0 && (
-            <Card className="flex flex-col gap-3 p-5 text-sm">
-              <div><p className="font-medium">Already have designs?</p><p className="text-zinc-500">{unlisted.length ? `${unlisted.length} design${unlisted.length === 1 ? "" : "s"} in My Designs ${unlisted.length === 1 ? "has" : "have"} no listing yet. ` : ""}Bring designs in to list them in bulk, or remake listed ones as fresh products.</p></div>
-              <Button variant="secondary" onClick={() => setImporting(true)}><FolderOpen className="size-4" />Add existing designs</Button>
-            </Card>
-          )}
+          <Card className="flex flex-col gap-3 p-5 text-sm">
+            <div><p className="font-medium">Already have designs?</p><p className="text-zinc-500">Upload your own artwork or photos from your computer (with optional background removal or a cartoon / anime redraw){library.length > 0 ? <>, or bring in designs from My Designs. {unlisted.length ? `${unlisted.length} design${unlisted.length === 1 ? "" : "s"} there ${unlisted.length === 1 ? "has" : "have"} no listing yet.` : ""}</> : "."}</p></div>
+            <Button variant="secondary" onClick={() => setUploading(true)}><ImageUp className="size-4" />Upload images</Button>
+            {library.length > 0 && <Button variant="secondary" onClick={() => setImporting(true)}><FolderOpen className="size-4" />Add existing designs</Button>}
+          </Card>
           <Card className="h-fit">
             <CardHeader title="2. Products" description="Each design becomes a separate listing for every product you pick." />
             <div className="space-y-4 p-5 pt-0">
@@ -534,6 +535,15 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
           onToggleType={toggleType}
           onClose={() => setImporting(false)}
           onAdd={importDesigns}
+        />
+      )}
+      {uploading && (
+        <UploadModal
+          productTypes={productTypes}
+          onToggleType={toggleType}
+          placementFor={placementFor}
+          onClose={() => setUploading(false)}
+          onAdded={importDesigns}
         />
       )}
     </>

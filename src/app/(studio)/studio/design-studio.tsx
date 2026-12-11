@@ -233,7 +233,7 @@ export function DesignStudio(p: Props) {
                     <StatusBadge status={selected.status} />
                   </div>
                   <p className="mt-1 text-xs text-zinc-500">
-                    {selected.width}×{selected.height}px · {selected.format.toUpperCase()} · {selected.transparent ? "Transparent" : "Opaque"} · {selected.provider === "openai" ? "OpenAI" : "Simulated"}
+                    {selected.width}×{selected.height}px · {selected.format.toUpperCase()} · {selected.transparent ? "Transparent" : "Opaque"} · {selected.provider === "openai" ? "OpenAI" : selected.provider === "upload" ? "Your upload" : "Simulated"}
                   </p>
                   {selected.format === "png" && selected.width < 4000 && (
                     <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Upscale to ~4500×5400 (300 DPI) before sending to a print provider.</p>

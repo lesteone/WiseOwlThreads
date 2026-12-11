@@ -1,5 +1,5 @@
 import "server-only";
-import OpenAI from "openai";
+import OpenAI, { toFile } from "openai";
 import { z } from "zod";
 import { config, isOpenAIEnabled } from "../config";
 import { DESIGN_STYLES, PRODUCT_TYPES, SEASONS, type AppSettings, type Design, type DesignBrief, type ListingTemplate, type ProductType } from "../types";
@@ -7,7 +7,7 @@ import { generateMockArtwork, PRINT_H, PRINT_W } from "./mock-artwork";
 import { mockListing, mockSocialPosts, mockThemeIdeas, mockTrends, type ListingDraft, type SocialDraft, type SocialSource, type TrendDraft } from "./mock-text";
 export type { SocialDraft, SocialSource } from "./mock-text";
 import { calendarForPrompt } from "../seasonal";
-import { keyedBackgroundPrompt, pickKeyColor, removeKeyedBackground } from "./background";
+import { keyedBackgroundPrompt, pickKeyColor, removeKeyedBackground, removePlainBackground } from "./background";
 import { buildImagePrompt, buildListingSystemPrompt, buildListingUserPrompt } from "./prompts";
 
 /**
@@ -41,6 +41,17 @@ export interface AIProvider {
   generateThemeIdeas(theme: string, count: number): Promise<ThemeIdea[]>;
   /** Social post copy for live listings, one per listing per platform. */
   generateSocialPosts(sources: SocialSource[], platforms: SocialDraft["platform"][], settings: AppSettings): Promise<SocialDraft[]>;
+  /** Redraws / cuts out an uploaded photo following `prompt` (background removal, cartoon style…). */
+  editImage(image: Buffer, opts: EditImageOptions): Promise<GeneratedImage>;
+}
+
+export interface EditImageOptions {
+  prompt: string;
+  size: ArtworkOptions["size"];
+  quality: ArtworkOptions["quality"];
+  transparent: boolean;
+  /** The photo's main colours, so a chroma key (when needed) avoids them. */
+  palette: string[];
 }
 
 export interface ThemeIdea {
@@ -56,6 +67,15 @@ export const ThemeIdeasSchema = z
 // ── Mock ─────────────────────────────────────────────────────
 const mockProvider: AIProvider = {
   id: "mock",
+  async editImage(image, opts) {
+    // No OpenAI key: a simple local filter stands in, clearly labelled as simulated.
+    const sharp = (await import("sharp")).default;
+    let data: Buffer = await sharp(image).median(5).modulate({ saturation: 1.35 }).sharpen().png().toBuffer();
+    const cut = opts.transparent ? await removePlainBackground(data) : { data, removed: false };
+    data = cut.data;
+    const m = await sharp(data).metadata();
+    return { data, format: "png", width: m.width ?? 0, height: m.height ?? 0, transparent: cut.removed, prompt: `[Simulated: no OpenAI key, local filter only] ${opts.prompt}` };
+  },
   async generateArtwork(brief, opts) {
     const salt = opts.salt ?? String(Date.now());
     return Array.from({ length: opts.count }, (_, i) => ({
@@ -285,6 +305,39 @@ function openaiProvider(): AIProvider {
 
   return {
     id: "openai",
+    async editImage(image, opts) {
+      const [w, h] = opts.size.split("x").map(Number);
+      const key = pickKeyColor(opts.palette);
+      const keyedPrompt = `${opts.prompt.replace(/,? ?on a fully transparent background/i, "")} ${keyedBackgroundPrompt(key)}`;
+      const keyed = (model: string) => opts.transparent && noTransparency.has(model);
+      const call = async (model: string) =>
+        client.images.edit({
+          model,
+          image: await toFile(image, "photo.png", { type: "image/png" }),
+          prompt: keyed(model) ? keyedPrompt : opts.prompt,
+          size: opts.size,
+          quality: opts.quality,
+          ...(keyed(model) ? {} : { background: opts.transparent ? ("transparent" as const) : ("auto" as const) }),
+          output_format: "png",
+        });
+      const one = async (model: string) => {
+        try {
+          return { res: await call(model), keyed: keyed(model) };
+        } catch (e) {
+          if (opts.transparent && !noTransparency.has(model) && e instanceof OpenAI.APIError && /transparent/i.test(e.message)) {
+            noTransparency.add(model);
+            return { res: await call(model), keyed: true };
+          }
+          throw e;
+        }
+      };
+      const { res, keyed: wasKeyed } = await withModelFallback(client, "image", config.openai.imageModel, IMAGE_FALLBACKS, one);
+      const b64 = res.data?.[0]?.b64_json;
+      if (!b64) throw new Error("The image model returned no image.");
+      let data: Buffer = Buffer.from(b64, "base64");
+      if (wasKeyed) data = await removeKeyedBackground(data, key.hex);
+      return { data, format: "png", width: w, height: h, transparent: opts.transparent, prompt: wasKeyed ? keyedPrompt : opts.prompt };
+    },
     async generateArtwork(brief, opts) {
       const prompt = buildImagePrompt(brief, opts.refinement);
       const [w, h] = opts.size.split("x").map(Number);

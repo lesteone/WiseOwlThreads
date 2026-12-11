@@ -34,6 +34,20 @@ export const keyedBackgroundPrompt = (key: { name: string; hex: string }) =>
 
 /** Returns a PNG with the key-coloured background made transparent. */
 export async function removeKeyedBackground(png: Buffer, keyHex: string): Promise<Buffer> {
+  return (await removeBackground(png, keyHex, false)).data;
+}
+
+/**
+ * For uploaded artwork/photos on a plain (white, black or any flat) background:
+ * removes the uniform colour around the subject, only where it touches the
+ * edges, so the same colour inside the design survives. Leaves the image
+ * untouched (removed = false) if the border isn't a flat colour.
+ */
+export async function removePlainBackground(png: Buffer): Promise<{ data: Buffer; removed: boolean }> {
+  return removeBackground(png, null, true);
+}
+
+async function removeBackground(png: Buffer, keyHex: string | null, edgeOnly: boolean): Promise<{ data: Buffer; removed: boolean }> {
   const sharp = (await import("sharp")).default;
   const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const { width: w, height: h, channels } = info;
@@ -45,13 +59,16 @@ export async function removeKeyedBackground(png: Buffer, keyHex: string): Promis
   for (let y = 0; y < h; y += step) for (const x of [0, 1, w - 2, w - 1]) border.push(px(x, y));
   // If the model ignored the requested colour but still painted a flat background,
   // use whatever uniform colour fills the border.
-  const requested = rgb(keyHex);
-  const borderMedian = median3(border);
-  const uniform = border.filter((p) => dist(p, borderMedian) < 40).length > border.length * 0.6;
-  const near = border.filter((p) => dist(p, requested) < 160);
-  const asRequested = dist(borderMedian, requested) < 160;
+  // Already transparent around the edges (e.g. an uploaded PNG cut-out): nothing to do.
+  const opaque = border.filter((p) => p[3] > 200);
+  if (opaque.length < border.length * 0.5) return { data: png, removed: false };
+  const borderMedian = median3(opaque);
+  const uniform = opaque.filter((p) => dist(p, borderMedian) < 40).length > opaque.length * (edgeOnly ? 0.8 : 0.6);
+  const requested = keyHex ? rgb(keyHex) : null;
+  const near = requested ? opaque.filter((p) => dist(p, requested) < 160) : [];
+  const asRequested = !edgeOnly && !!requested && dist(borderMedian, requested) < 160;
   const key = uniform ? borderMedian : near.length > border.length * 0.3 ? median3(near) : null;
-  if (!key) return png; // no flat background found: leave the image untouched rather than damage it
+  if (!key) return { data: png, removed: false }; // no flat background found: leave the image untouched rather than damage it
 
   const T_CLEAR = 55; // closer than this to the key: fully transparent
   const T_EDGE = 125; // between the two: partially transparent edge
@@ -75,11 +92,17 @@ export async function removeKeyedBackground(png: Buffer, keyHex: string): Promis
     // De-spill: remove the key colour's contribution from the edge pixel.
     for (let c = 0; c < 3; c++) data[o + c] = Math.max(0, Math.min(255, Math.round((p[c] - (1 - a) * key[c]) / a)));
   }
-  return sharp(data, { raw: { width: w, height: h, channels } }).png().toBuffer();
+  if (edgeOnly) {
+    // Nearly everything cleared means there was no real subject to keep: don't hand back an empty image.
+    let left = 0;
+    for (let i = 0; i < w * h; i++) if (data[i * channels + 3] > 128) left++;
+    if (left < w * h * 0.03) return { data: png, removed: false };
+  }
+  return { data: await sharp(data, { raw: { width: w, height: h, channels } }).png().toBuffer(), removed: true };
 
   function px(x: number, y: number) {
     const o = (y * w + x) * channels;
-    return [data[o], data[o + 1], data[o + 2]];
+    return [data[o], data[o + 1], data[o + 2], data[o + 3]];
   }
 }
 

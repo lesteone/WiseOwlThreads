@@ -154,6 +154,25 @@ export interface DesignProject {
   updatedAt: string;
 }
 
+/** Ways to redraw an uploaded photo. Generic looks only: never a named artist, studio or franchise. */
+export const PHOTO_STYLES = [
+  { id: "none", label: "Keep as is", prompt: "" },
+  { id: "cartoon", label: "Cartoon", prompt: "a bold, clean cartoon illustration with thick outlines, flat colours and simple cel shading" },
+  { id: "anime", label: "Anime", prompt: "an anime-style illustration with crisp line art, cel shading, large expressive eyes and vibrant colours" },
+  { id: "comic", label: "Comic book", prompt: "a comic-book illustration with bold inked outlines, halftone dot shading and punchy colours" },
+  { id: "pop-art", label: "Pop art", prompt: "a pop-art illustration with bold flat colour blocks, thick black outlines and halftone dots" },
+  { id: "caricature", label: "Caricature", prompt: "a friendly, funny caricature with exaggerated proportions (big head, small body), clean outlines and bright colours" },
+  { id: "chibi", label: "Chibi / kawaii", prompt: "a cute chibi kawaii character with an oversized head, tiny body, soft pastel colours and clean outlines" },
+  { id: "watercolor", label: "Watercolour", prompt: "a soft watercolour painting with loose brush strokes and gentle colour bleeds that fade out at the edges" },
+  { id: "vector", label: "Flat vector", prompt: "a flat vector illustration made of simple shapes with a limited colour palette and no gradients" },
+  { id: "line-art", label: "Line art", prompt: "clean black line art only, no colour fills or shading, suitable for one-colour screen printing" },
+  { id: "sketch", label: "Pencil sketch", prompt: "a detailed graphite pencil sketch with cross-hatched shading and no paper texture" },
+  { id: "vintage", label: "Vintage retro", prompt: "a vintage retro illustration with a limited four-colour palette, slight distressed print texture and 1970s poster feel" },
+  { id: "stencil", label: "Stencil / pop portrait", prompt: "a high-contrast two-tone stencil portrait in black and one accent colour, like a street-art print" },
+] as const;
+export type PhotoStyle = (typeof PHOTO_STYLES)[number]["id"];
+export type UploadBackground = "keep" | "plain" | "ai";
+
 export type DesignStatus = "draft" | "saved" | "approved" | "rejected" | "archived";
 
 export interface Design {
@@ -167,7 +186,8 @@ export interface Design {
   width: number;
   height: number;
   transparent: boolean;
-  provider: "mock" | "openai";
+  /** "upload" = your own image, used as uploaded (or with only a plain background removed). */
+  provider: "mock" | "openai" | "upload";
   /** draft = generated but not yet kept; saved = in library */
   status: DesignStatus;
   tags: string[];

@@ -58,7 +58,7 @@ export function DesignDetail({ design: initial, listings, mockupCount }: { desig
     ["Complexity", titleCase(b.complexity)],
     ["Palette", <PaletteSwatches key="p" colors={b.palette} size="sm" />],
     ["File", `${d.width}×${d.height} ${d.format.toUpperCase()}${d.transparent ? " · transparent" : ""}`],
-    ["Generator", d.provider === "openai" ? "OpenAI" : "Simulated placeholder"],
+    ["Generator", d.provider === "openai" ? "OpenAI" : d.provider === "upload" ? "Your upload" : "Simulated placeholder"],
   ];
 
   return (
