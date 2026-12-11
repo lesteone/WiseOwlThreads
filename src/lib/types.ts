@@ -66,6 +66,7 @@ export const PRINT_PLACEMENTS = [
   { id: "front-center", label: "Front center" },
   { id: "left-chest", label: "Left chest" },
   { id: "full-back", label: "Full back" },
+  { id: "chest-and-back", label: "Chest logo + big back" },
   { id: "sleeve", label: "Sleeve" },
   { id: "wrap", label: "Wraparound (tumbler)" },
   { id: "full-surface", label: "Full surface (mouse pad / tote)" },

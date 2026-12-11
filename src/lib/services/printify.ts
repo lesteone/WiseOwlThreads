@@ -65,12 +65,50 @@ export function foldedPanelImages(imageId: string, area: { width: number; height
 }
 export const isFoldedPanel = (area?: { width: number; height: number }) => !!area && area.height >= area.width * 1.8;
 
+const findPosition = (positions: string[], side: "front" | "back") => positions.find((p) => p === side) ?? positions.find((p) => p.startsWith(`${side}_`) && !/chest|center_chest|embroider/i.test(p));
+/** Largest scale (relative to the area's width) that keeps the image inside the area. */
+const containScale = (area?: { width: number; height: number }, image?: ImageSize) =>
+  area && image && image.width > 0 && image.height > 0 ? Math.min(1, area.height / area.width / (image.height / image.width)) : 1;
+
+/**
+ * Small logo on the left chest plus the full design big on the back (hoodies).
+ * The back art sits a little above centre, as it would be printed by hand.
+ * Returns null when the blank has no separate front and back print areas.
+ */
+export function chestAndBackImages(imageId: string, positions: string[], areas: AreaSizes = {}, image?: ImageSize) {
+  const front = findPosition(positions, "front");
+  const back = findPosition(positions, "back");
+  if (!front || !back) return null;
+  const chestScale = Math.round(Math.min(0.3, containScale(areas[front], image)) * 1000) / 1000;
+  const backArea = areas[back];
+  const backScale = Math.round(containScale(backArea, image) * 0.97 * 1000) / 1000;
+  const heightFraction = backArea && image && image.width > 0 ? (backScale * (image.height / image.width) * backArea.width) / backArea.height : 1;
+  const backY = Math.round((0.5 - Math.max(0, 1 - heightFraction) * 0.25) * 1000) / 1000;
+  return [
+    { position: front, images: [{ id: imageId, x: 0.72, y: 0.22, scale: chestScale, angle: 0 }] },
+    { position: back, images: [{ id: imageId, x: 0.5, y: backY, scale: backScale, angle: 0 }] },
+  ];
+}
+
+/** Hoodies get the big design on the back and a chest logo on the front, unless another placement was chosen. */
+export const placementForProduct = (productType: ProductType, placement: PrintPlacement): PrintPlacement =>
+  productType === "hoodie" && placement === "front-center" ? "chest-and-back" : placement;
+
 export function buildPrintAreas(template: PrintifyProduct, imageId: string, placement: PrintPlacement, areaSizes: AreaSizes = {}, image?: ImageSize, opts: { foldedTote?: boolean } = {}): CreateProductInput["print_areas"] {
   const areas: PrintifyPrintArea[] = template.print_areas.length
     ? template.print_areas
     : [{ variant_ids: template.variants.map((v) => v.id), placeholders: [{ position: "front", images: [] }] }];
   return areas.map((area) => {
     const positions = area.placeholders.map((p) => p.position);
+    const both = placement === "chest-and-back" ? chestAndBackImages(imageId, positions, areaSizes, image) : null;
+    if (both) {
+      const used = new Set(both.map((b) => b.position));
+      const labels = area.placeholders
+        .filter((p) => !used.has(p.position) && isLabelPosition(p.position))
+        .map((p) => ({ position: p.position, images: p.images.map(({ id, x, y, scale, angle }) => ({ id, x, y, scale, angle })) }))
+        .filter((p) => p.images.length);
+      return { variant_ids: area.variant_ids, placeholders: [...labels, ...both] };
+    }
     const target = placementFor(placement, positions.length ? positions : ["front"], areaSizes, image);
     const placeholders = area.placeholders
       .filter((p) => p.position !== target.position && isLabelPosition(p.position))
@@ -156,7 +194,7 @@ export async function createPrintifyDraft(repo: Repository, workflowId: string, 
     blueprint_id: template.blueprint_id,
     print_provider_id: template.print_provider_id,
     variants: buildVariants(template, price),
-    print_areas: buildPrintAreas(template, upload.id, design.brief.placement, areaSizes, printSize, { foldedTote: productType === "tote" }),
+    print_areas: buildPrintAreas(template, upload.id, placementForProduct(productType, design.brief.placement), areaSizes, printSize, { foldedTote: productType === "tote" }),
   });
 
   const ref: PrintifyRef = {

@@ -44,7 +44,7 @@ const DRINK_PLACEMENTS: { id: PrintPlacement; label: string }[] = [{ id: "front-
 const WRAPPABLE: ProductType[] = ["tumbler", "mug", "cancooler"];
 const SHAPES: ArtworkShape[] = ["wide", "tall", "square"];
 const SHAPE_LABEL: Record<ArtworkShape, string> = { wide: "wide", tall: "upright", square: "square" };
-const APPAREL_PLACEMENTS: { id: PrintPlacement; label: string }[] = [{ id: "front-center", label: "Front center" }, { id: "left-chest", label: "Left chest" }, { id: "full-back", label: "Full back" }];
+const APPAREL_PLACEMENTS: { id: PrintPlacement; label: string }[] = [{ id: "front-center", label: "Front center" }, { id: "left-chest", label: "Left chest" }, { id: "full-back", label: "Full back" }, { id: "chest-and-back", label: "Chest logo + big back" }];
 const STORAGE_LEGACY_TYPE = "tumbler" as ProductType;
 
 /** Safari says "Load failed", Chrome "Failed to fetch": the request was cut off (screen locked, app switched, network blip). */
