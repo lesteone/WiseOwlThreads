@@ -1,5 +1,5 @@
 "use client";
-import { BookImage, FileText, Gauge, Layers, LayoutGrid, Megaphone, Menu, Package, Radar, Rocket, Settings, Shirt, Sparkles, Store, X } from "lucide-react";
+import { BookImage, Eraser, FileText, Gauge, Layers, LayoutGrid, Megaphone, Menu, Package, Radar, Rocket, Settings, Shirt, Sparkles, Store, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -17,6 +17,7 @@ export const NAV = [
   { href: "/products", label: "Products", icon: Package },
   { href: "/shop", label: "Etsy Shop", icon: Store },
   { href: "/social", label: "Social Planner", icon: Megaphone },
+  { href: "/cleanup", label: "Clean up", icon: Eraser },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 

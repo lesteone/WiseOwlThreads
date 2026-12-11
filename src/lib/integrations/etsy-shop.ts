@@ -101,7 +101,14 @@ export const getShop = (shopId: number) => get<EtsyShop>(`/application/shops/${s
 export async function getActiveListings(shopId: number): Promise<EtsyShopListing[]> {
   const out: EtsyShopListing[] = [];
   for (let offset = 0; offset < 300; offset += 100) {
-    const r = await get<{ count: number; results: EtsyShopListing[] }>(`/application/shops/${shopId}/listings/active?limit=100&offset=${offset}`);
+    let r: { count: number; results: EtsyShopListing[] };
+    try {
+      r = await get<{ count: number; results: EtsyShopListing[] }>(`/application/shops/${shopId}/listings/active?limit=100&offset=${offset}`);
+    } catch (e) {
+      // Without the shop connected, Etsy only pages through the first 100.
+      if (offset > 0 && e instanceof EtsyApiError && e.status === 400) break;
+      throw e;
+    }
     out.push(...r.results);
     if (out.length >= r.count || r.results.length < 100) break;
   }
@@ -109,6 +116,17 @@ export async function getActiveListings(shopId: number): Promise<EtsyShopListing
 }
 
 /** Adds `images` to listings that lack them (batch endpoint, 100 ids per call). */
+/** Which of these listing ids are currently active on Etsy (batch endpoint, works without the shop connected). */
+export async function activeListingIds(ids: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  const uniq = [...new Set(ids)].filter((id) => /^\d+$/.test(id));
+  for (let i = 0; i < uniq.length; i += 100) {
+    const r = await get<{ results: { listing_id: number; state?: string }[] }>(`/application/listings/batch?listing_ids=${uniq.slice(i, i + 100).join(",")}`);
+    for (const l of r.results) if (!l.state || l.state === "active") out.add(String(l.listing_id));
+  }
+  return out;
+}
+
 export async function attachImages(listings: EtsyShopListing[]): Promise<EtsyShopListing[]> {
   const missing = listings.filter((l) => !l.images?.length).map((l) => l.listing_id);
   const images = new Map<number, EtsyImage[]>();

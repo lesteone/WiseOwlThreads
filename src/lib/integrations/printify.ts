@@ -101,7 +101,7 @@ export const listShops = () => call<PrintifyShop[]>("/shops.json");
 
 export async function listProducts(shopId: number, limit = 50): Promise<PrintifyProduct[]> {
   const out: PrintifyProduct[] = [];
-  for (let page = 1; page <= 5; page++) {
+  for (let page = 1; page <= 20; page++) {
     const r = await call<{ data: PrintifyProduct[]; last_page: number }>(`/shops/${shopId}/products.json?limit=${limit}&page=${page}`);
     out.push(...r.data);
     if (page >= r.last_page) break;
