@@ -16,6 +16,7 @@ import { seasonLabel, seasonStatus } from "@/lib/seasonal";
 import { artworkShape, isApparelType, PRODUCT_CATEGORIES, PRODUCT_TYPES, productInfo, type ArtworkShape, type Design, type DesignBrief, type DesignStyle, type Listing, type PrintPlacement, type ProductType, type Season, type TrendIdea } from "@/lib/types";
 import { labelFor } from "@/lib/utils";
 import { UploadModal } from "./upload-modal";
+import { cleanDesignName } from "@/lib/names";
 
 type Status = "queued" | "designing" | "review" | "approving" | "approved" | "writing" | "listed" | "reviewed" | "sending" | "sent" | "error";
 interface Item {
@@ -224,7 +225,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
       const d = group.find((x) => x.status === "approved") ?? group[0];
       const own = d.brief.productType;
       return {
-        key: crypto.randomUUID(), title: d.name.replace(/ · v\d+$/, ""), trendId: null, imported: true,
+        key: crypto.randomUUID(), title: cleanDesignName(d.name), trendId: null, imported: true,
         status: group.some((x) => x.status === "approved") ? "approved" : "review",
         designs: group, designId: d.id, productType: own, brief: d.brief,
         shareWith: also.filter((pt) => pt !== own && artworkShape(pt) === artworkShape(own)),
@@ -255,7 +256,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
         try {
           if (d.status !== "approved") await api(`/api/designs/${d.id}`, { method: "PATCH", body: { status: "approved" } });
           const copy = await api<Design>(`/api/designs/${d.id}/copy`, { body: { productType: pt, placement: placementFor(pt) } });
-          setItems((xs) => [...xs, { key: crypto.randomUUID(), title: d.name.replace(/ · .*$/, ""), trendId: null, status: "approved", designs: [copy], designId: copy.id, productType: pt, brief: copy.brief }]);
+          setItems((xs) => [...xs, { key: crypto.randomUUID(), title: cleanDesignName(d.name), trendId: null, status: "approved", designs: [copy], designId: copy.id, productType: pt, brief: copy.brief }]);
           made++;
         } catch (e) {
           failed.push(`${d.name}: ${isDropped(e) ? "connection lost" : (e as Error).message}`);
@@ -366,7 +367,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
     const upd: Partial<Item> = { status: "listed", listing };
     if (it.designs.find((d) => d.id === it.designId)?.tags.includes("upload")) {
       const d = await api<Design>(`/api/designs/${it.designId}`).catch(() => null);
-      if (d) Object.assign(upd, { title: d.name.replace(/ · [^·]+$/, ""), brief: d.brief, designs: it.designs.map((x) => (x.id === d.id ? d : x)) });
+      if (d) Object.assign(upd, { title: cleanDesignName(d.name), brief: d.brief, designs: it.designs.map((x) => (x.id === d.id ? d : x)) });
     }
     patch(it.key, upd);
   }

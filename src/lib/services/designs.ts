@@ -3,6 +3,7 @@ import { describeAIError, getAIProvider } from "../ai";
 import { checkPromptSafety } from "../ai/safety";
 import type { Repository } from "../db";
 import { artworkShape, PRODUCT_TYPES, SHAPE_SIZE, type Design, type DesignBrief, type PrintPlacement, type ProductType } from "../types";
+import { cleanDesignName } from "../names";
 import { nowISO, uid } from "../utils";
 import { completeStep, ensureWorkflow, getWorkflowForDesign } from "./workflow";
 
@@ -101,13 +102,13 @@ export async function copyDesignForProduct(repo: Repository, id: string, product
   const data = await readArtwork(src);
   const newId = uid("dsn");
   const imageUrl = await repo.saveImage(`${newId}.${src.format}`, data, src.format === "svg" ? "image/svg+xml" : "image/png");
-  const label = PRODUCT_TYPES.find((p) => p.id === productType)?.label ?? productType;
-  const base = src.name.replace(/ · v\d+$/, "");
+  // Same name as the original: the product shows on its own badge, never in the name.
+  const base = cleanDesignName(src.name);
   const now = nowISO();
   const copy: Design = {
     ...src,
     id: newId,
-    name: `${base} · ${label}`.slice(0, 120),
+    name: base.slice(0, 120),
     brief: { ...src.brief, productType, placement: placement ?? src.brief.placement },
     imageUrl,
     status: "draft",

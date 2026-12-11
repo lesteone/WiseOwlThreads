@@ -74,7 +74,7 @@ Rules:
 export function buildListingUserPrompt(design: Design) {
   const b = design.brief;
   return JSON.stringify({
-    task: `Write a complete product listing for this design on a ${labelFor(PRODUCT_TYPES, b.productType).toLowerCase()}. Base the title on what the artwork shows (concept / text_on_design), never on file-name-like words such as IMG, DSC, scan, upload, final or copy.`,
+    task: `Write a complete product listing for this design on a ${labelFor(PRODUCT_TYPES, b.productType).toLowerCase()}. Base the title on what the artwork shows (concept / text_on_design), never on file-name-like words such as IMG, DSC, scan, upload, final or copy. Mention only this product (${labelFor(PRODUCT_TYPES, b.productType).toLowerCase()}); never name any other product type (no "phone case" on a water bottle, etc.).`,
     design: {
       name: design.name,
       concept: b.concept,

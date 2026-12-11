@@ -5,12 +5,15 @@ import type { Design, Listing } from "../types";
 import { nowISO, uid } from "../utils";
 import { UserFacingError } from "./designs";
 import { ensureDescribed } from "./uploads";
+import { cleanDesignName, stripOtherProducts } from "../names";
 import { completeStep, getWorkflowForDesign, resetStep } from "./workflow";
 
 export async function generateListing(repo: Repository, designId: string, templateId?: string, replaceListingId?: string): Promise<Listing> {
   const found = await repo.designs.get(designId);
   if (!found) throw new UserFacingError("Design not found", 404);
-  const design = await ensureDescribed(repo, found);
+  let design = await ensureDescribed(repo, found);
+  const tidy = cleanDesignName(design.name);
+  if (tidy !== design.name) design = (await repo.designs.update(design.id, { name: tidy, updatedAt: nowISO() })) ?? { ...design, name: tidy };
   const settings = await repo.settings.get();
   const template = settings.templates.find((t) => t.id === (templateId || settings.defaultTemplateId)) ?? settings.templates[0];
   let draft;
@@ -20,6 +23,7 @@ export async function generateListing(repo: Repository, designId: string, templa
     throw new UserFacingError(describeAIError(e), 502);
   }
   const now = nowISO();
+  draft = { ...draft, etsyTitle: stripOtherProducts(draft.etsyTitle, design.brief.productType), shopifyTitle: stripOtherProducts(draft.shopifyTitle, design.brief.productType) };
   const listing = await repo.listings.insert({ ...draft, id: uid("lst"), designId, templateId: template.id, status: "draft", createdAt: now, updatedAt: now });
   if (design.status === "draft") await repo.designs.update(designId, { status: "saved", updatedAt: now });
   await completeStep(repo, designId, "listing_generated", { listingId: listing.id });

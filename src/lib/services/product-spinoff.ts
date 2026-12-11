@@ -1,4 +1,5 @@
 import "server-only";
+import { cleanDesignName } from "../names";
 import type { Repository } from "../db";
 import { artworkShape, isApparelType, productInfo, type Design, type Listing, type PrintPlacement, type ProductType } from "../types";
 import { copyDesignForProduct, generateDesigns, updateDesign, UserFacingError } from "./designs";
@@ -28,18 +29,18 @@ export async function makeProductFromDesign(repo: Repository, sourceId: string, 
   if (existing) return { design: existing, listing: listings.find((l) => l.designId === existing.id) ?? null, mode: "existing" };
 
   const placement = placementFor(src, productType);
-  const label = productInfo(productType).label;
-  const base = src.name.replace(/ · v\d+$/, "");
+  const base = cleanDesignName(src.name);
   let design: Design;
   let mode: "copied" | "new-artwork";
-  if (artworkShape(productType) === artworkShape(src.brief.productType)) {
+  // Your own uploads are always re-used as they are: never replaced by new AI artwork.
+  if (artworkShape(productType) === artworkShape(src.brief.productType) || src.tags.includes("upload")) {
     if (src.status !== "approved") await updateDesign(repo, src.id, { status: "approved" });
     design = (await copyDesignForProduct(repo, src.id, productType, placement))!;
     await repo.designs.update(design.id, { brief: { ...design.brief, derivedFrom: rootId } });
     design = { ...design, brief: { ...design.brief, derivedFrom: rootId } };
     mode = "copied";
   } else {
-    const { designs: made } = await generateDesigns(repo, { brief: { ...src.brief, productType, placement, derivedFrom: rootId }, count: 1, name: `${base} · ${label}` });
+    const { designs: made } = await generateDesigns(repo, { brief: { ...src.brief, productType, placement, derivedFrom: rootId }, count: 1, name: base });
     design = (await updateDesign(repo, made[0].id, { status: "approved" })) ?? made[0];
     mode = "new-artwork";
   }

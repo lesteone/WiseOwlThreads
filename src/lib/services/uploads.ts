@@ -4,6 +4,7 @@ import { removePlainBackground } from "../ai/background";
 import { checkPromptSafety } from "../ai/safety";
 import type { Repository } from "../db";
 import { PHOTO_STYLES, type Design, type DesignBrief, type PhotoStyle, type PrintPlacement, type ProductType, type UploadBackground } from "../types";
+import { cleanDesignName } from "../names";
 import { nowISO, uid } from "../utils";
 import { UserFacingError } from "./designs";
 import { ensureWorkflow } from "./workflow";
@@ -139,10 +140,9 @@ export async function ensureDescribed(repo: Repository, design: Design, opts: { 
     return design;
   }
   if (!d || !checkPromptSafety(d.name, d.concept, d.text).ok) return design;
-  const suffix = design.name.match(/ · [^·]+$/)?.[0] ?? ""; // e.g. " · Phone case" on copies
   const brief: DesignBrief = { ...design.brief, concept: d.concept, text: d.text, niche: d.niche, audience: d.audience, style: d.style, described: true };
   const tags = [...new Set([...design.tags, ...d.keywords])].slice(0, 20);
-  return (await repo.designs.update(design.id, { name: opts.keepName ? design.name : `${d.name}${suffix}`.slice(0, 120), brief, tags, updatedAt: nowISO() })) ?? design;
+  return (await repo.designs.update(design.id, { name: (opts.keepName ? cleanDesignName(design.name) : d.name).slice(0, 120), brief, tags, updatedAt: nowISO() })) ?? design;
 }
 
 const prettyName = (filename: string) =>
