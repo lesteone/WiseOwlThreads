@@ -1,5 +1,5 @@
 "use client";
-import { CheckCircle2, Circle, ExternalLink, Lock, Rocket, RotateCcw } from "lucide-react";
+import { CheckCircle2, Circle, ExternalLink, Lock, Rocket, RotateCcw, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -43,6 +43,11 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
   const [useListingPrice, setUseListingPrice] = useState(false);
   const [checking, setChecking] = useState<string | null>(null);
   const [bulk, setBulk] = useState(false);
+  const [search, setSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState<ProductType | "">("");
+  const [dayFilter, setDayFilter] = useState("");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [removing, setRemoving] = useState(false);
   const router = useRouter();
   useEffect(() => setRows(initial), [initial]);
 
@@ -119,7 +124,23 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
   }
 
   const isPublished = (r: Row) => r.workflow.steps.find((s) => s.key === "published")?.status === "complete";
-  const visible = rows.filter((r) => filter === "all" || (filter === "published" ? isPublished(r) : !isPublished(r)));
+  /** On Etsy or on its way there: can't be removed from here. */
+  const isLocked = (r: Row) => { const ref = printifyRef(r); return isPublished(r) || !!ref?.etsyUrl || !!ref?.publishedAt || !!ref?.publishRequestedAt; };
+  const typeOf = (r: Row) => printifyRef(r)?.productType ?? r.design.brief.productType;
+  const dayOf = (r: Row) => r.workflow.createdAt.slice(0, 10);
+  const term = search.trim().toLowerCase();
+  const visible = rows.filter((r) =>
+    (filter === "all" || (filter === "published" ? isPublished(r) : !isPublished(r))) &&
+    (!typeFilter || typeOf(r) === typeFilter) &&
+    (!dayFilter || dayOf(r) === dayFilter) &&
+    (!term || `${r.design.name} ${r.listing?.etsyTitle ?? ""}`.toLowerCase().includes(term)));
+  const types = [...new Set(rows.map(typeOf))];
+  const days = [...new Set(rows.map(dayOf))].sort().reverse();
+  const selectable = visible.filter((r) => !isLocked(r));
+  const pickedRows = rows.filter((r) => picked.has(r.workflow.id));
+  const allPicked = selectable.length > 0 && selectable.every((r) => picked.has(r.workflow.id));
+  const toggle = (id: string) => setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const finishRows = (pickedRows.length ? pickedRows : visible).filter((r) => !isPublished(r));
 
   return (
     <>
@@ -130,13 +151,30 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
             <button key={f} onClick={() => setFilter(f)} className={cn("flex-1 rounded-lg px-3 py-1.5 capitalize sm:flex-none", filter === f ? "bg-white font-medium shadow-sm" : "text-zinc-500")}>{f.replace("-", " ")} <span className="text-zinc-400">{f === "all" ? rows.length : rows.filter((r) => (f === "published" ? isPublished(r) : !isPublished(r))).length}</span></button>
           ))}
         </div>
-        {printify?.ready && rows.some((r) => !isPublished(r)) && (
-          <Button onClick={() => setBulk(true)}><Rocket className="size-4" />Finish &amp; publish all ({rows.filter((r) => !isPublished(r)).length})</Button>
+        {printify?.ready && finishRows.length > 0 && (
+          <Button onClick={() => setBulk(true)}><Rocket className="size-4" />Finish &amp; publish {pickedRows.length ? "selected" : visible.length === rows.length ? "all" : "shown"} ({finishRows.length})</Button>
         )}
       </div>
+      <Card className="mb-4 flex flex-col gap-3 p-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name or title" aria-label="Search" className="h-9 w-full rounded-xl border border-zinc-200 bg-white px-3 text-sm sm:w-56" />
+        <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as ProductType | "")} aria-label="Product" className="h-9 rounded-xl border border-zinc-200 bg-white px-2 text-sm">
+          <option value="">All products</option>
+          {types.map((t) => <option key={t} value={t}>{labelFor(PRODUCT_TYPES, t)} ({rows.filter((r) => typeOf(r) === t).length})</option>)}
+        </select>
+        <select value={dayFilter} onChange={(e) => setDayFilter(e.target.value)} aria-label="Started" className="h-9 rounded-xl border border-zinc-200 bg-white px-2 text-sm">
+          <option value="">Any date</option>
+          {days.map((d) => <option key={d} value={d}>Started {formatDate(d + "T12:00:00Z", { month: "short", day: "numeric" })} ({rows.filter((r) => dayOf(r) === d).length})</option>)}
+        </select>
+        <label className="flex items-center gap-2 text-sm text-zinc-600"><input type="checkbox" className="accent-brand-600" checked={allPicked} disabled={!selectable.length} onChange={() => setPicked((s) => { const n = new Set(s); for (const r of selectable) { if (allPicked) n.delete(r.workflow.id); else n.add(r.workflow.id); } return n; })} />Select all shown ({selectable.length})</label>
+        <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+          {picked.size > 0 && <span className="text-xs text-zinc-500">{picked.size} selected · <button className="text-brand-600" onClick={() => setPicked(new Set())}>Clear</button></span>}
+          <Button size="sm" variant="secondary" disabled={!picked.size} onClick={() => setRemoving(true)}><Trash2 className="size-4" />Remove from Launch{picked.size ? ` (${picked.size})` : ""}</Button>
+        </div>
+      </Card>
+      {removing && <RemoveModal rows={pickedRows} onClose={() => setRemoving(false)} onDone={(ids) => { setRows((rs) => rs.filter((r) => !ids.includes(r.workflow.id))); setPicked(new Set()); setRemoving(false); router.refresh(); }} />}
       {bulk && (
         <BulkFinish
-          rows={rows.filter((r) => !isPublished(r))}
+          rows={finishRows}
           templates={printify?.productTypes ?? []}
           onUpdate={replaceWorkflow}
           onClose={(changed) => { setBulk(false); if (changed) router.refresh(); }}
@@ -151,10 +189,11 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
             return (
               <Card key={row.workflow.id} className="overflow-hidden">
                 <div className="flex flex-col gap-4 border-b border-zinc-100 p-4 sm:flex-row sm:items-center">
+                  <input type="checkbox" aria-label={`Select ${row.design.name}`} className="size-4 shrink-0 accent-brand-600 disabled:opacity-30" disabled={isLocked(row)} title={isLocked(row) ? "Published or publishing: can't be removed here" : undefined} checked={picked.has(row.workflow.id)} onChange={() => toggle(row.workflow.id)} />
                   <Artwork src={row.design.imageUrl} alt={row.design.name} className="size-16 shrink-0 rounded-xl" />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2"><Link href={`/designs/${row.design.id}`} className="font-display font-semibold hover:text-brand-700">{row.design.name}</Link><StatusBadge status={row.design.status} />{row.listing && <StatusBadge status={row.listing.status} />}</div>
-                    <p className="text-xs text-zinc-500">Started {formatDate(row.workflow.createdAt)} · {done}/{WORKFLOW_STEPS.length} steps complete</p>
+                    <p className="text-xs text-zinc-500">{labelFor(PRODUCT_TYPES, typeOf(row))} · Started {formatDate(row.workflow.createdAt)} · {done}/{WORKFLOW_STEPS.length} steps complete</p>
                     <div className="mt-2 h-1.5 max-w-sm rounded-full bg-zinc-100"><div className="h-full rounded-full bg-gradient-to-r from-brand-500 to-fuchsia-500" style={{ width: `${(done / WORKFLOW_STEPS.length) * 100}%` }} /></div>
                   </div>
                   {isPublished(row) && <Badge tone="green" icon={<CheckCircle2 className="size-3" />}>Published</Badge>}
@@ -285,5 +324,42 @@ export function LaunchCenter({ rows: initial, shopifyConfigured, printify }: { r
         )}
       </Modal>
     </>
+  );
+}
+
+function RemoveModal({ rows, onClose, onDone }: { rows: Row[]; onClose: () => void; onDone: (removedIds: string[]) => void }) {
+  const toast = useToast();
+  const [deletePrintify, setDeletePrintify] = useState(true);
+  const [running, setRunning] = useState(false);
+  const withPrintify = rows.filter((r) => r.workflow.steps.find((s) => s.key === "etsy_draft")?.ref).length;
+  async function run() {
+    setRunning(true);
+    const ids = rows.map((r) => r.workflow.id);
+    let removed = 0, skipped = 0, deleted = 0;
+    const errors: string[] = [];
+    try {
+      for (let i = 0; i < ids.length; i += 20) {
+        const r = await api<{ removed: number; skipped: number; printifyDeleted: number; errors: string[] }>("/api/workflows/remove", { body: { ids: ids.slice(i, i + 20), deletePrintify, confirm: true } });
+        removed += r.removed; skipped += r.skipped; deleted += r.printifyDeleted; errors.push(...r.errors);
+      }
+    } catch (e) {
+      errors.push((e as Error).message);
+    }
+    setRunning(false);
+    toast(`Removed ${removed} from Launch${deleted ? ` and deleted ${deleted} unpublished Printify product${deleted === 1 ? "" : "s"}` : ""}.${skipped ? ` ${skipped} skipped (on Etsy or publishing).` : ""}${errors.length ? ` ${errors.length} failed: ${errors[0]}` : ""}`, errors.length ? "error" : "success");
+    onDone(ids);
+  }
+  return (
+    <Modal open onClose={() => { if (!running) onClose(); }} title={`Remove ${rows.length} from Launch`} footer={<><Button variant="ghost" disabled={running} onClick={onClose}>Cancel</Button><Button variant="danger" loading={running} onClick={run}><Trash2 className="size-4" />Remove {rows.length}</Button></>}>
+      <div className="space-y-3 p-5 text-sm">
+        <p className="text-zinc-600">These products leave the Launch Center, so &quot;Finish &amp; publish&quot; won&apos;t touch them. Their designs and listing copy stay in My Designs and the Listing Builder, so you can bring any back later (e.g. Batch Builder → Add existing designs). Nothing on Etsy is changed.</p>
+        {withPrintify > 0 && (
+          <label className="flex items-start gap-2 rounded-xl bg-zinc-50 p-3">
+            <input type="checkbox" className="mt-0.5 accent-brand-600" checked={deletePrintify} onChange={(e) => setDeletePrintify(e.target.checked)} />
+            <span>Also delete their <strong>{withPrintify} unpublished Printify product{withPrintify === 1 ? "" : "s"}</strong> so they don&apos;t clutter Printify. Products already on Etsy are never deleted.</span>
+          </label>
+        )}
+      </div>
+    </Modal>
   );
 }

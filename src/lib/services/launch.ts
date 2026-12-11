@@ -68,3 +68,35 @@ export async function finishWorkflow(repo: Repository, workflowId: string, publi
   did.push("published");
   return { ...r, did };
 }
+
+/**
+ * Takes products out of the Launch Center (their workflow record). Designs and
+ * listings stay in My Designs / Listing Builder. Never touches anything that is
+ * published: rows marked published or whose Printify product is on Etsy are skipped.
+ * With deletePrintify, also deletes their *unpublished* Printify draft products.
+ */
+export async function removeFromLaunch(repo: Repository, ids: string[], deletePrintify: boolean) {
+  const { deleteProduct, getProduct } = await import("../integrations/printify");
+  let removed = 0, skipped = 0, printifyDeleted = 0;
+  const errors: string[] = [];
+  for (const id of ids) {
+    const wf = await repo.workflows.get(id);
+    if (!wf) continue;
+    const ref = wf.steps.find((s) => s.key === "etsy_draft")?.ref ?? null;
+    const published = wf.steps.find((s) => s.key === "published")?.status === "complete" || !!ref?.etsyUrl || !!ref?.publishedAt || !!ref?.publishRequestedAt;
+    if (published) { skipped++; continue; }
+    if (deletePrintify && ref?.productId) {
+      try {
+        const p = await getProduct(ref.shopId, ref.productId).catch((e) => { if ((e as { status?: number }).status === 404) return null; throw e; });
+        if (p && (p.external?.id || p.is_locked)) { skipped++; continue; } // on Etsy or being published: leave it
+        if (p) { await deleteProduct(ref.shopId, ref.productId); printifyDeleted++; }
+      } catch (e) {
+        errors.push(`${ref.productId}: ${(e as Error).message}`);
+        continue;
+      }
+    }
+    await repo.workflows.remove(id);
+    removed++;
+  }
+  return { removed, skipped, printifyDeleted, errors };
+}
