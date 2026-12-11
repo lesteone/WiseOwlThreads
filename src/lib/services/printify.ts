@@ -100,7 +100,9 @@ export function buildPrintAreas(template: PrintifyProduct, imageId: string, plac
     : [{ variant_ids: template.variants.map((v) => v.id), placeholders: [{ position: "front", images: [] }] }];
   return areas.map((area) => {
     const positions = area.placeholders.map((p) => p.position);
-    const both = placement === "chest-and-back" ? chestAndBackImages(imageId, positions, areaSizes, image) : null;
+    // A template only lists the spots it prints on (often just the front); the catalog knows every spot on the blank.
+    const allPositions = [...new Set([...positions, ...Object.keys(areaSizes)])];
+    const both = placement === "chest-and-back" ? chestAndBackImages(imageId, allPositions, areaSizes, image) : null;
     if (both) {
       const used = new Set(both.map((b) => b.position));
       const labels = area.placeholders
