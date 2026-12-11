@@ -92,6 +92,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
   const [busy, setBusy] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [retargeting, setRetargeting] = useState(false);
   const itemsRef = useRef(items);
   itemsRef.current = items;
   useWakeLock(!!busy);
@@ -303,6 +304,52 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
     });
   }
 
+  /** Moves not-yet-sent items to another product and rewrites their listings for it. */
+  async function changeProduct(from: ProductType, to: ProductType) {
+    const list = itemsRef.current.filter((i) => i.productType === from && i.designId && i.status !== "sent" && i.status !== "sending");
+    setRetargeting(false);
+    setBusy("retarget");
+    let ok = 0;
+    await pool(list, 3, async (it) => {
+      const prev = it.status;
+      patch(it.key, { status: it.listing ? "writing" : prev, error: undefined });
+      try {
+        const r = await api<{ design: Design; listing: Listing | null }>(`/api/designs/${it.designId}/retarget`, { body: { productType: to, placement: placementFor(to) } });
+        patch(it.key, {
+          productType: to, brief: r.design.brief, designs: it.designs.map((d) => (d.id === r.design.id ? r.design : d)),
+          listing: r.listing ?? undefined, status: r.listing ? "listed" : prev,
+          shareWith: (it.shareWith ?? []).filter((pt) => pt !== to && artworkShape(pt) === artworkShape(to)),
+        });
+        ok++;
+      } catch (e) {
+        patch(it.key, { status: prev, error: (e as Error).message });
+      }
+    });
+    setBusy(null);
+    toast(`${ok} of ${list.length} changed to ${labelFor(PRODUCT_TYPES, to)}${ok ? "; their listings were rewritten, so give them a quick read" : ""}.`, ok === list.length ? "success" : "error");
+  }
+
+  /** Keeps the items as they are and adds a copy of each design for another product (any shape: uploads keep their own proportions). */
+  async function addProduct(from: ProductType, to: ProductType) {
+    const all = itemsRef.current;
+    const list = all.filter((i) => i.productType === from && i.designId && !["queued", "designing", "review", "approving", "error"].includes(i.status) && !all.some((x) => x.productType === to && x.title === i.title));
+    setRetargeting(false);
+    setBusy("retarget");
+    const made: Item[] = [];
+    let failed = 0;
+    await pool(list, 3, async (it) => {
+      try {
+        const copy = await api<Design>(`/api/designs/${it.designId}/copy`, { body: { productType: to, placement: placementFor(to) } });
+        made.push({ key: crypto.randomUUID(), title: it.title, trendId: it.trendId, status: "approved", designs: [copy], designId: copy.id, productType: to, brief: copy.brief, imported: it.imported });
+      } catch {
+        failed++;
+      }
+    });
+    setItems((xs) => [...xs, ...made]);
+    setBusy(null);
+    toast(`Added ${made.length} ${labelFor(PRODUCT_TYPES, to).toLowerCase()} version${made.length === 1 ? "" : "s"}${failed ? `; ${failed} failed` : ""}. The originals are unchanged. Press "Write ${made.length} listings" next.`, failed ? "error" : "success");
+  }
+
   async function writeListings() {
     const list = itemsRef.current.filter((i) => i.status === "approved");
     setBusy("listings");
@@ -467,6 +514,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
               {!busy && items.some((i) => !i.designs.length && (i.status === "queued" || i.status === "error")) && (
                 <Button size="sm" variant="secondary" onClick={() => runDesigns(itemsRef.current.filter((i) => !i.designs.length && (i.status === "queued" || i.status === "error")))}><RefreshCw className="size-4" />Retry {items.filter((i) => !i.designs.length && (i.status === "queued" || i.status === "error")).length} unfinished designs</Button>
               )}
+              {items.some((i) => i.status !== "sent" && i.designId) && <Button size="sm" variant="secondary" disabled={!!busy} loading={busy === "retarget"} onClick={() => setRetargeting(true)}><Layers className="size-4" />Add or change product</Button>}
               {count("review") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "approve"} onClick={approveAll}><CheckCircle2 className="size-4" />Approve {count("review")} designs</Button>}
               {count("approved") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "listings"} onClick={writeListings}><Sparkles className="size-4" />Write {count("approved")} listings</Button>}
               {count("listed") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "review"} onClick={() => markReviewed(itemsRef.current.filter((i) => i.status === "listed"))}><CheckCircle2 className="size-4" />I&apos;ve read them: mark {count("listed")} reviewed</Button>}
@@ -537,6 +585,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
           onAdd={importDesigns}
         />
       )}
+      {retargeting && <RetargetModal items={items} onClose={() => setRetargeting(false)} onApply={(from, to, keep) => (keep ? addProduct(from, to) : changeProduct(from, to))} />}
       {uploading && (
         <UploadModal
           productTypes={productTypes}
@@ -547,6 +596,33 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
         />
       )}
     </>
+  );
+}
+
+function RetargetModal({ items, onClose, onApply }: { items: Item[]; onClose: () => void; onApply: (from: ProductType, to: ProductType, keep: boolean) => void }) {
+  const [keep, setKeep] = useState(true);
+  const movable = items.filter((i) => i.designId && i.status !== "sent" && i.status !== "sending");
+  const counts = new Map<ProductType, number>();
+  for (const i of movable) counts.set(i.productType, (counts.get(i.productType) ?? 0) + 1);
+  const froms = [...counts.keys()];
+  const [from, setFrom] = useState<ProductType>(froms[0]);
+  const [to, setTo] = useState<ProductType>(PRODUCT_TYPES.find((p) => p.id !== froms[0])!.id);
+  const withListing = movable.filter((i) => i.productType === from && i.listing).length;
+  const n = counts.get(from) ?? 0;
+  return (
+    <Modal open onClose={onClose} title="Add or change product" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button disabled={from === to || !n} onClick={() => onApply(from, to, keep)}>{keep ? `Add ${n} ${labelFor(PRODUCT_TYPES, to).toLowerCase()} versions` : `Change ${n} to ${labelFor(PRODUCT_TYPES, to)}`}</Button></>}>
+      <div className="space-y-4 p-5 text-sm">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Items set to"><Select value={from} onChange={(e) => setFrom(e.target.value as ProductType)}>{froms.map((pt) => <option key={pt} value={pt}>{labelFor(PRODUCT_TYPES, pt)} ({counts.get(pt)})</option>)}</Select></Field>
+          <Field label="Product"><Select value={to} onChange={(e) => setTo(e.target.value as ProductType)}>{PRODUCT_TYPES.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</Select></Field>
+        </div>
+        <div className="space-y-2">
+          <label className="flex items-start gap-2"><input type="radio" className="mt-1 accent-brand-600" checked={keep} onChange={() => setKeep(true)} /><span><span className="font-medium">Keep them and also add {labelFor(PRODUCT_TYPES, to).toLowerCase()}s</span><br /><span className="text-xs text-zinc-500">Each design gets a second item for the new product with its own listing. The {labelFor(PRODUCT_TYPES, from).toLowerCase()}s stay as they are. Designs that already have a {labelFor(PRODUCT_TYPES, to).toLowerCase()} item in this batch are skipped.</span></span></label>
+          <label className="flex items-start gap-2"><input type="radio" className="mt-1 accent-brand-600" checked={!keep} onChange={() => setKeep(false)} /><span><span className="font-medium">Move them to {labelFor(PRODUCT_TYPES, to).toLowerCase()}s</span><br /><span className="text-xs text-zinc-500">For items set to the wrong product by mistake.</span></span></label>
+        </div>
+        {!keep && <p className="text-xs text-zinc-500">Same artwork, new product. {withListing ? `The ${withListing} listing${withListing === 1 ? "" : "s"} already written get rewritten for the new product (the old copy is replaced), so check them again afterwards. ` : ""}Items already sent to Printify aren&apos;t changed.</p>}
+      </div>
+    </Modal>
   );
 }
 
