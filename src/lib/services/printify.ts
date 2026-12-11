@@ -13,7 +13,7 @@ import {
 } from "../integrations/printify";
 import { PRODUCT_TYPES, type Design, type LaunchWorkflow, type Listing, type PrintifyRef, type PrintPlacement, type ProductType, type WorkflowStepKey } from "../types";
 import { nowISO, slugify } from "../utils";
-import { artworkAsPng } from "./artwork";
+import { printReadyPng } from "./artwork";
 import { UserFacingError } from "./designs";
 
 const PRINTIFY_STEP: WorkflowStepKey = "etsy_draft";
@@ -142,7 +142,9 @@ export async function createPrintifyDraft(repo: Repository, workflowId: string, 
 
   const template = await getProduct(shopId, templateId);
   const areaSizes = await getPrintAreaSizes(template.blueprint_id, template.print_provider_id).catch(() => ({}));
-  const png = await artworkAsPng(design as Design);
+  const png = await printReadyPng(design as Design);
+  const meta = await (await import("sharp")).default(png).metadata();
+  const printSize = { width: meta.width ?? design.width, height: meta.height ?? design.height };
   const upload = await uploadImage(`${slugify(design.name) || "design"}-${design.id}.png`, { contents: png });
 
   // Default: keep the template's own prices. Only shift to the listing's suggestion when asked.
@@ -154,7 +156,7 @@ export async function createPrintifyDraft(repo: Repository, workflowId: string, 
     blueprint_id: template.blueprint_id,
     print_provider_id: template.print_provider_id,
     variants: buildVariants(template, price),
-    print_areas: buildPrintAreas(template, upload.id, design.brief.placement, areaSizes, { width: upload.width || design.width, height: upload.height || design.height }, { foldedTote: productType === "tote" }),
+    print_areas: buildPrintAreas(template, upload.id, design.brief.placement, areaSizes, printSize, { foldedTote: productType === "tote" }),
   });
 
   const ref: PrintifyRef = {
