@@ -12,7 +12,7 @@ import { ShopView } from "./shop-view";
 export const metadata = { title: "Etsy Shop" };
 export const dynamic = "force-dynamic";
 
-type SP = Promise<{ connected?: string; etsy_error?: string }>;
+type SP = Promise<{ connected?: string; etsy_error?: string; select?: string }>;
 
 export default async function ShopPage({ searchParams }: { searchParams: SP }) {
   const repo = await getRepositoryOrRedirect();
@@ -52,7 +52,8 @@ export default async function ShopPage({ searchParams }: { searchParams: SP }) {
       </>
     );
   }
-  return <ShopView data={data} justConnected={sp.connected === "1"} error={sp.etsy_error ?? null} callbackUrl={callbackUrl} />;
+  const preselect = (sp.select ?? "").split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
+  return <ShopView data={data} justConnected={sp.connected === "1"} error={sp.etsy_error ?? null} callbackUrl={callbackUrl} preselect={preselect} />;
 }
 
 function CallbackHint({ url }: { url: string }) {

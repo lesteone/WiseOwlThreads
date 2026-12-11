@@ -24,13 +24,16 @@ type SortKey = keyof typeof SORTS;
 
 const STATE_TONE: Record<string, BadgeTone> = { active: "green", draft: "neutral", inactive: "amber", sold_out: "red", expired: "red" };
 
-export function ShopView({ data, justConnected, error, callbackUrl }: { data: ShopDashboard; justConnected: boolean; error: string | null; callbackUrl: string }) {
+export function ShopView({ data, justConnected, error, callbackUrl, preselect = [] }: { data: ShopDashboard; justConnected: boolean; error: string | null; callbackUrl: string; preselect?: number[] }) {
   const router = useRouter();
   const toast = useToast();
   const [sort, setSort] = useState<SortKey>(data.sales ? "sold" : "views");
   const [state, setState] = useState("all");
   const [busy, setBusy] = useState(false);
-  const [picked, setPicked] = useState<Set<number>>(new Set());
+  // A link like /shop?select=123,456 opens with just those listings shown and selected.
+  const [picked, setPicked] = useState<Set<number>>(() => new Set(preselect.filter((id) => data.listings.some((l) => l.id === id))));
+  const [onlyPicked, setOnlyPicked] = useState(preselect.length > 0);
+  const linked = useMemo(() => new Set(preselect), [preselect]);
   const [deactivating, setDeactivating] = useState(false);
   const [query, setQuery] = useState("");
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
@@ -46,7 +49,7 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
   const states = useMemo(() => ["all", ...Array.from(new Set(data.listings.map((l) => l.state))), ...(orphans.length ? ["not_in_printify"] : [])], [data.listings, orphans.length]);
   const inState = (l: ShopListingRow, s: string) => s === "all" || (s === "not_in_printify" ? l.state === "active" && l.printify === "not_linked" : l.state === s);
   const q = query.trim().toLowerCase();
-  const rows = useMemo(() => data.listings.filter((l) => inState(l, state) && (!q || l.title.toLowerCase().includes(q) || l.suggestedSection.toLowerCase().includes(q))).sort(SORTS[sort].fn), [data.listings, state, sort, q]);
+  const rows = useMemo(() => data.listings.filter((l) => (!onlyPicked || linked.has(l.id)) && inState(l, state) && (!q || l.title.toLowerCase().includes(q) || l.suggestedSection.toLowerCase().includes(q))).sort(SORTS[sort].fn), [data.listings, state, sort, q, onlyPicked, linked]);
   const sectionName = new Map(data.sections.map((x) => [x.id, x.title]));
   // Active listings not yet in the section that matches their product type.
   const toFile = data.listings.filter((l) => l.state === "active" && sectionName.get(l.sectionId ?? -1)?.toLowerCase() !== l.suggestedSection.toLowerCase());
@@ -254,6 +257,7 @@ export function ShopView({ data, justConnected, error, callbackUrl }: { data: Sh
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search, e.g. bottle, tote" aria-label="Search listings" className="h-9 w-48 rounded-xl border border-zinc-200 bg-white pl-8 pr-3 text-sm" />
           </label>
+          {onlyPicked && <Button variant="ghost" size="sm" onClick={() => setOnlyPicked(false)}>Showing {linked.size} linked listings · Show all</Button>}
           {selectable && shownActive.length > 0 && (
             <Button variant="ghost" size="sm" onClick={() => setPicked((p) => { const n = new Set(p); for (const l of shownActive) { if (allShownPicked) n.delete(l.id); else n.add(l.id); } return n; })}>{allShownPicked ? "Unselect shown" : `Select ${shownActive.length} shown`}</Button>
           )}
