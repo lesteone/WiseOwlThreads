@@ -1,5 +1,5 @@
 "use client";
-import { CheckCircle2, FolderOpen, ImageUp, Layers, Loader2, RefreshCw, Rocket, Send, Sparkles, Trash2, Wand2, XCircle } from "lucide-react";
+import { CheckCircle2, FolderOpen, ImageUp, Layers, Loader2, RefreshCw, Rocket, Send, Sparkles, Tag, Trash2, Wand2, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Artwork } from "@/components/ui/artwork";
@@ -93,6 +93,11 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
   const [importing, setImporting] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [retargeting, setRetargeting] = useState(false);
+  const [tagging, setTagging] = useState(false);
+  /** Your own tags, added to every listing written in this batch (for the chosen product, or all). */
+  const [myTags, setMyTags] = useState<{ tags: string[]; productType: ProductType | "all" } | null>(null);
+  const myTagsRef = useRef(myTags);
+  myTagsRef.current = myTags;
   const itemsRef = useRef(items);
   itemsRef.current = items;
   useWakeLock(!!busy);
@@ -109,13 +114,14 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
         }));
       }
       if (saved?.productTypes?.length) setProductTypes(saved.productTypes);
+      if (saved?.myTags?.tags?.length) setMyTags(saved.myTags);
       // Designs that were still generating when the page closed may have finished on the server.
       const pending = (saved?.items ?? []).filter((i: Item) => !i.designs?.length && ["designing", "queued", "error"].includes(i.status));
       if (pending.length) void Promise.all(pending.map((i: Item) => recover(i)));
     } catch {}
     setLoaded(true);
   }, []);
-  useEffect(() => { if (loaded) localStorage.setItem(STORAGE, JSON.stringify({ items, productTypes })); }, [items, productTypes, loaded]);
+  useEffect(() => { if (loaded) localStorage.setItem(STORAGE, JSON.stringify({ items, productTypes, myTags })); }, [items, productTypes, myTags, loaded]);
 
   const patch = (key: string, p: Partial<Item>) => setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x)));
   const placementFor = (pt: ProductType): PrintPlacement => (WRAPPABLE.includes(pt) ? tumblerPlacement : isApparelType(pt) ? apparelPlacement : (productInfo(pt).placement as PrintPlacement));
@@ -350,20 +356,76 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
     toast(`Added ${made.length} ${labelFor(PRODUCT_TYPES, to).toLowerCase()} version${made.length === 1 ? "" : "s"}${failed ? `; ${failed} failed` : ""}. The originals are unchanged. Press "Write ${made.length} listings" next.`, failed ? "error" : "success");
   }
 
+  /** Writes (or rewrites) an item's listing, then applies your own tags and picks up the AI's name for uploads. */
+  async function writeOne(it: Item, replace?: Listing) {
+    let listing = await api<Listing>("/api/listings/generate", { body: { designId: it.designId, ...(replace ? { replaceListingId: replace.id, templateId: replace.templateId } : {}) } });
+    const mine = myTagsRef.current;
+    if (mine?.tags.length && (mine.productType === "all" || mine.productType === it.productType)) {
+      listing = await api<Listing>(`/api/listings/${listing.id}`, { method: "PATCH", body: { etsyTags: mergeTags(mine.tags, listing.etsyTags) } });
+    }
+    const upd: Partial<Item> = { status: "listed", listing };
+    if (it.designs.find((d) => d.id === it.designId)?.tags.includes("upload")) {
+      const d = await api<Design>(`/api/designs/${it.designId}`).catch(() => null);
+      if (d) Object.assign(upd, { title: d.name.replace(/ · [^·]+$/, ""), brief: d.brief, designs: it.designs.map((x) => (x.id === d.id ? d : x)) });
+    }
+    patch(it.key, upd);
+  }
+
   async function writeListings() {
     const list = itemsRef.current.filter((i) => i.status === "approved");
     setBusy("listings");
     await pool(list, 3, async (it) => {
       patch(it.key, { status: "writing", error: undefined });
       try {
-        const listing = await api<Listing>("/api/listings/generate", { body: { designId: it.designId } });
-        patch(it.key, { status: "listed", listing });
+        await writeOne(it);
       } catch (e) {
         patch(it.key, { status: "approved", error: isDropped(e) ? DROPPED : (e as Error).message });
       }
     });
     setBusy(null);
     toast("Listings written. Read them, then mark them reviewed");
+  }
+
+  /** Fresh copy for listings not yet in Printify (the old copy is replaced). */
+  async function rewriteListings() {
+    const list = itemsRef.current.filter((i) => (i.status === "listed" || i.status === "reviewed") && i.listing);
+    if (!confirm(`Rewrite ${list.length} listing${list.length === 1 ? "" : "s"}? The current titles, descriptions and tags (including any edits) are replaced, and they'll need reviewing again. Your own tags from "Add tags" are kept.`)) return;
+    setBusy("rewrite");
+    let failed = 0;
+    await pool(list, 3, async (it) => {
+      const prev = it.status;
+      patch(it.key, { status: "writing", error: undefined });
+      try {
+        await writeOne(it, it.listing);
+      } catch (e) {
+        failed++;
+        patch(it.key, { status: prev, error: isDropped(e) ? DROPPED : (e as Error).message });
+      }
+    });
+    setBusy(null);
+    toast(failed ? `${list.length - failed} rewritten, ${failed} failed.` : `${list.length} listings rewritten. Read them, then mark them reviewed.`, failed ? "error" : "success");
+  }
+
+  /** Adds your tags first on existing listings, keeping as many generated tags as fit (Etsy max 13). */
+  async function addTags(tags: string[], productType: ProductType | "all", remember: boolean) {
+    setTagging(false);
+    if (remember) setMyTags({ tags, productType });
+    const list = itemsRef.current.filter((i) => i.listing && i.status !== "sent" && i.status !== "sending" && (productType === "all" || i.productType === productType));
+    setBusy("tags");
+    let failed = 0, dropped = 0;
+    await pool(list, 4, async (it) => {
+      const merged = mergeTags(tags, it.listing!.etsyTags);
+      dropped += it.listing!.etsyTags.filter((t) => !merged.some((m) => m.toLowerCase() === t.toLowerCase())).length;
+      try {
+        const listing = await api<Listing>(`/api/listings/${it.listing!.id}`, { method: "PATCH", body: { etsyTags: merged } });
+        patch(it.key, { listing, error: undefined });
+      } catch (e) {
+        failed++;
+        patch(it.key, { error: (e as Error).message });
+      }
+    });
+    setBusy(null);
+    toast(`Added your tags to ${list.length - failed} listing${list.length - failed === 1 ? "" : "s"}${dropped ? `; ${dropped} generated tags were dropped in total to stay within Etsy's 13` : ""}${remember ? ". New listings in this batch get them too" : ""}.${failed ? ` ${failed} failed.` : ""}`, failed ? "error" : "success");
   }
 
   async function markReviewed(list: Item[]) {
@@ -514,6 +576,8 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
               {!busy && items.some((i) => !i.designs.length && (i.status === "queued" || i.status === "error")) && (
                 <Button size="sm" variant="secondary" onClick={() => runDesigns(itemsRef.current.filter((i) => !i.designs.length && (i.status === "queued" || i.status === "error")))}><RefreshCw className="size-4" />Retry {items.filter((i) => !i.designs.length && (i.status === "queued" || i.status === "error")).length} unfinished designs</Button>
               )}
+              {items.some((i) => i.listing && i.status !== "sent") && <Button size="sm" variant="secondary" disabled={!!busy} loading={busy === "tags"} onClick={() => setTagging(true)}><Tag className="size-4" />Add tags</Button>}
+              {count(["listed", "reviewed"]) > 0 && <Button size="sm" variant="secondary" disabled={!!busy} loading={busy === "rewrite"} onClick={rewriteListings}><RefreshCw className="size-4" />Rewrite {count(["listed", "reviewed"])} listings</Button>}
               {items.some((i) => i.status !== "sent" && i.designId) && <Button size="sm" variant="secondary" disabled={!!busy} loading={busy === "retarget"} onClick={() => setRetargeting(true)}><Layers className="size-4" />Add or change product</Button>}
               {count("review") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "approve"} onClick={approveAll}><CheckCircle2 className="size-4" />Approve {count("review")} designs</Button>}
               {count("approved") > 0 && <Button size="sm" disabled={!!busy} loading={busy === "listings"} onClick={writeListings}><Sparkles className="size-4" />Write {count("approved")} listings</Button>}
@@ -585,6 +649,7 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
           onAdd={importDesigns}
         />
       )}
+      {tagging && <TagsModal items={items} current={myTags} onClose={() => setTagging(false)} onApply={addTags} onForget={() => { setMyTags(null); setTagging(false); toast("New listings won't get your tags automatically any more."); }} />}
       {retargeting && <RetargetModal items={items} onClose={() => setRetargeting(false)} onApply={(from, to, keep) => (keep ? addProduct(from, to) : changeProduct(from, to))} />}
       {uploading && (
         <UploadModal
@@ -596,6 +661,53 @@ export function BatchBuilder({ ideas, aiLive, printify, defaultStyle, library, l
         />
       )}
     </>
+  );
+}
+
+/** Your tags first, then generated ones, without duplicates, up to Etsy's 13. */
+function mergeTags(mine: string[], generated: string[]) {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of [...mine, ...generated]) {
+    const k = t.trim().toLowerCase();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(t.trim());
+  }
+  return out.slice(0, 13);
+}
+
+function TagsModal({ items, current, onClose, onApply, onForget }: { items: Item[]; current: { tags: string[]; productType: ProductType | "all" } | null; onClose: () => void; onApply: (tags: string[], productType: ProductType | "all", remember: boolean) => void; onForget: () => void }) {
+  const [text, setText] = useState(current?.tags.join(", ") ?? "");
+  const [productType, setProductType] = useState<ProductType | "all">(current?.productType ?? "all");
+  const [remember, setRemember] = useState(true);
+  const types = [...new Set(items.filter((i) => i.listing && i.status !== "sent").map((i) => i.productType))];
+  const affected = items.filter((i) => i.listing && i.status !== "sent" && (productType === "all" || i.productType === productType)).length;
+  const tags = [...new Set(text.split(/[,\n]/).map((t) => t.trim().replace(/\s+/g, " ")).filter(Boolean))];
+  const tooLong = tags.filter((t) => t.length > 20);
+  const badChars = tags.filter((t) => !/^[\p{L}\p{N} '\-™©®]+$/u.test(t));
+  const problems = tooLong.length || badChars.length || tags.length > 13;
+  return (
+    <Modal open onClose={onClose} title="Add your own tags" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button disabled={!tags.length || !!problems} onClick={() => onApply(tags, productType, remember)}>Add {tags.length || ""} tag{tags.length === 1 ? "" : "s"} to {affected} listing{affected === 1 ? "" : "s"}</Button></>}>
+      <div className="space-y-4 p-5 text-sm">
+        <Field label="Your tags" hint="Separate with commas or new lines. Etsy allows 13 tags of up to 20 characters (letters, numbers, spaces, - and ').">
+          <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="wise owl threads, gift for mom, retro phone case" />
+        </Field>
+        {tags.length > 0 && <div className="flex flex-wrap gap-1">{tags.map((t) => <span key={t} className={cn("rounded px-1.5 py-0.5 text-[11px]", t.length > 20 || badChars.includes(t) ? "bg-red-50 text-red-700" : "bg-brand-50 text-brand-700")}>{t}{t.length > 20 ? ` (${t.length}/20)` : ""}</span>)}</div>}
+        {tooLong.length > 0 && <p className="text-xs text-red-600">Shorten {tooLong.length === 1 ? "this tag" : "these tags"} to 20 characters or fewer.</p>}
+        {badChars.length > 0 && <p className="text-xs text-red-600">Etsy tags can only use letters, numbers, spaces, hyphens and apostrophes.</p>}
+        {tags.length > 13 && <p className="text-xs text-red-600">That&apos;s {tags.length} tags; Etsy allows 13.</p>}
+        <Field label="Add to">
+          <Select value={productType} onChange={(e) => setProductType(e.target.value as ProductType | "all")}>
+            <option value="all">All listings in this batch</option>
+            {types.map((pt) => <option key={pt} value={pt}>Only {labelFor(PRODUCT_TYPES, pt).toLowerCase()} listings</option>)}
+          </Select>
+        </Field>
+        <label className="flex items-start gap-2 text-xs text-zinc-600"><input type="checkbox" className="mt-0.5 accent-brand-600" checked={remember} onChange={(e) => setRemember(e.target.checked)} />Also add them to listings written or rewritten later in this batch</label>
+        <p className="text-xs text-zinc-500">Your tags go first and the generated tags are kept after them. If the total goes over 13, the last generated tags are dropped. Listings already in Printify aren&apos;t changed.</p>
+        {current && <button type="button" className="text-xs text-brand-600" onClick={onForget}>Stop adding &quot;{current.tags.join(", ")}&quot; to new listings</button>}
+      </div>
+    </Modal>
   );
 }
 

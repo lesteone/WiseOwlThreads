@@ -143,6 +143,8 @@ export interface DesignBrief {
   instructions: string;
   /** Set on a design made from another one for a different product (e.g. the tote version of a hoodie design). */
   derivedFrom?: string;
+  /** Uploaded images: the AI has looked at the image and filled in concept/text/niche (so listings describe the art, not the file name). */
+  described?: boolean;
 }
 
 export interface DesignProject {

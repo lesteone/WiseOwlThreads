@@ -102,17 +102,47 @@ export async function createUploadedDesign(repo: Repository, input: UploadInput)
   const brief: DesignBrief = {
     concept: note || (style.id !== "none" ? `${style.label} version of an uploaded photo` : `Uploaded artwork: ${name}`),
     text: "", niche: "", audience: "", style: style.id === "chibi" ? "cute-illustration" : style.id === "vintage" ? "vintage-distressed" : style.id === "line-art" ? "minimalist" : "retro",
-    palette: colours.length ? colours : palette, complexity: "moderate", productType: input.productType, placement: input.placement, instructions: "",
+    palette: colours.length ? colours : palette, complexity: "moderate", productType: input.productType, placement: input.placement, instructions: note,
   };
   const project = await repo.projects.insert({ id: uid("prj"), name, trendId: null, brief, createdAt: now, updatedAt: now });
   const id = uid("dsn");
   const imageUrl = await repo.saveImage(`${id}.png`, png, "image/png");
   const tags = ["upload", style.id !== "none" ? style.id : "", wantClear && transparent ? "transparent" : ""].filter(Boolean);
-  const [design] = await repo.designs.insertMany([{
+  const [inserted] = await repo.designs.insertMany([{
     id, projectId: project.id, name, prompt, brief, imageUrl, format: "png", width, height, transparent, provider, status: "approved", tags, createdAt: now, updatedAt: now,
   }]);
-  await ensureWorkflow(repo, design.id);
+  await ensureWorkflow(repo, inserted.id);
+  // Let the AI look at the result so the name and listing describe the actual art, not the file name.
+  const userNamed = !!input.name?.trim() && input.name.trim() !== prettyName(input.filename);
+  const design = await ensureDescribed(repo, inserted, { keepName: userNamed });
   return { design, warnings };
+}
+
+const FILE_CONCEPT = /^(Uploaded artwork: |.+ version of an uploaded photo$)/;
+
+/**
+ * For uploaded designs: has the AI look at the image and fills in a real name,
+ * concept, on-image text, niche and keywords. Runs once per design (copies for
+ * other products inherit it). Never fails the caller: without a vision model the
+ * design is returned unchanged.
+ */
+export async function ensureDescribed(repo: Repository, design: Design, opts: { keepName?: boolean } = {}): Promise<Design> {
+  if (!design.tags.includes("upload") || design.brief.described) return design;
+  const ai = getAIProvider();
+  let d;
+  try {
+    const { readArtwork } = await import("./artwork");
+    const note = design.brief.instructions || (FILE_CONCEPT.test(design.brief.concept) ? "" : design.brief.concept);
+    d = await ai.describeImage(await readArtwork(design), { productType: design.brief.productType, note: note || undefined });
+  } catch (e) {
+    console.warn("[uploads] couldn't describe image", design.id, e instanceof Error ? e.message : e);
+    return design;
+  }
+  if (!d || !checkPromptSafety(d.name, d.concept, d.text).ok) return design;
+  const suffix = design.name.match(/ · [^·]+$/)?.[0] ?? ""; // e.g. " · Phone case" on copies
+  const brief: DesignBrief = { ...design.brief, concept: d.concept, text: d.text, niche: d.niche, audience: d.audience, style: d.style, described: true };
+  const tags = [...new Set([...design.tags, ...d.keywords])].slice(0, 20);
+  return (await repo.designs.update(design.id, { name: opts.keepName ? design.name : `${d.name}${suffix}`.slice(0, 120), brief, tags, updatedAt: nowISO() })) ?? design;
 }
 
 const prettyName = (filename: string) =>

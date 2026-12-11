@@ -2,6 +2,7 @@ import "server-only";
 import OpenAI, { toFile } from "openai";
 import { z } from "zod";
 import { config, isOpenAIEnabled } from "../config";
+import { labelFor } from "../utils";
 import { DESIGN_STYLES, PRODUCT_TYPES, SEASONS, type AppSettings, type Design, type DesignBrief, type ListingTemplate, type ProductType } from "../types";
 import { generateMockArtwork, PRINT_H, PRINT_W } from "./mock-artwork";
 import { mockListing, mockSocialPosts, mockThemeIdeas, mockTrends, type ListingDraft, type SocialDraft, type SocialSource, type TrendDraft } from "./mock-text";
@@ -41,9 +42,42 @@ export interface AIProvider {
   generateThemeIdeas(theme: string, count: number): Promise<ThemeIdea[]>;
   /** Social post copy for live listings, one per listing per platform. */
   generateSocialPosts(sources: SocialSource[], platforms: SocialDraft["platform"][], settings: AppSettings): Promise<SocialDraft[]>;
+  /** Looks at an uploaded image and describes it for listings. Null when there's no vision model (simulated mode). */
+  describeImage(image: Buffer, hint: { productType: ProductType; note?: string }): Promise<ImageDescription | null>;
   /** Redraws / cuts out an uploaded photo following `prompt` (background removal, cartoon style…). */
   editImage(image: Buffer, opts: EditImageOptions): Promise<GeneratedImage>;
 }
+
+export interface ImageDescription {
+  name: string;
+  concept: string;
+  text: string;
+  niche: string;
+  audience: string;
+  style: DesignBrief["style"];
+  keywords: string[];
+}
+
+export const ImageDescriptionSchema = z
+  .object({
+    name: z.string().optional().default(""),
+    concept: z.string().optional().default(""),
+    text: z.string().optional().default(""),
+    niche: z.string().optional().default(""),
+    audience: z.string().optional().default(""),
+    style: z.string().optional().default(""),
+    keywords: z.array(z.string()).optional().default([]),
+  })
+  .loose()
+  .transform((d) => ({
+    name: d.name.trim().slice(0, 60),
+    concept: d.concept.trim().slice(0, 400),
+    text: d.text.trim().slice(0, 80),
+    niche: d.niche.trim().slice(0, 60),
+    audience: d.audience.trim().slice(0, 80),
+    style: (DESIGN_STYLES.some((s) => s.id === d.style) ? d.style : "retro") as DesignBrief["style"],
+    keywords: d.keywords.map((k) => k.trim().toLowerCase()).filter(Boolean).slice(0, 10),
+  }));
 
 export interface EditImageOptions {
   prompt: string;
@@ -67,6 +101,9 @@ export const ThemeIdeasSchema = z
 // ── Mock ─────────────────────────────────────────────────────
 const mockProvider: AIProvider = {
   id: "mock",
+  async describeImage() {
+    return null;
+  },
   async editImage(image, opts) {
     // No OpenAI key: a simple local filter stands in, clearly labelled as simulated.
     const sharp = (await import("sharp")).default;
@@ -305,6 +342,34 @@ function openaiProvider(): AIProvider {
 
   return {
     id: "openai",
+    async describeImage(image, hint) {
+      const sharp = (await import("sharp")).default;
+      const small = await sharp(image).resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true }).flatten({ background: "#ffffff" }).jpeg({ quality: 85 }).toBuffer();
+      const system = `You look at artwork a seller uploaded for a print-on-demand ${labelFor(PRODUCT_TYPES, hint.productType)} and describe it so a copywriter can write the Etsy listing. Reply with JSON only:
+{"name": "a short, catchy product name for the artwork, 2-6 words, Title Case, no product type, e.g. \"Retro Roller Skate Blossoms\"",
+ "concept": "1-2 sentences describing exactly what the artwork shows: subject, pose, colours, art style, mood",
+ "text": "any words printed in the artwork, exactly as written, or empty",
+ "niche": "the interest or niche it appeals to, e.g. \"dog lovers\", \"retro roller skating\"",
+ "audience": "who would buy it, e.g. \"women who love 70s style\"",
+ "style": one of ${DESIGN_STYLES.map((s) => s.id).join("|")},
+ "keywords": ["5-10 search phrases shoppers would type"]}
+Describe only what is visible. If it shows a recognisable brand, logo, character or celebrity, don't name it; describe it generically. Never use the file name or words like "upload", "image" or "photo" in the name.`;
+      const res = await withModelFallback(client, "text", config.openai.textModel, TEXT_FALLBACKS, (model) =>
+        client.chat.completions.create({
+          model,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: [
+              { type: "text", text: hint.note ? `Seller's note: ${hint.note}` : "Describe this artwork." },
+              { type: "image_url", image_url: { url: `data:image/jpeg;base64,${small.toString("base64")}`, detail: "low" } },
+            ] },
+          ],
+        }),
+      );
+      const parsed = ImageDescriptionSchema.safeParse(JSON.parse(res.choices[0]?.message?.content ?? "{}"));
+      return parsed.success && parsed.data.name && parsed.data.concept ? parsed.data : null;
+    },
     async editImage(image, opts) {
       const [w, h] = opts.size.split("x").map(Number);
       const key = pickKeyColor(opts.palette);

@@ -4,11 +4,13 @@ import type { Repository } from "../db";
 import type { Design, Listing } from "../types";
 import { nowISO, uid } from "../utils";
 import { UserFacingError } from "./designs";
+import { ensureDescribed } from "./uploads";
 import { completeStep, getWorkflowForDesign, resetStep } from "./workflow";
 
-export async function generateListing(repo: Repository, designId: string, templateId?: string): Promise<Listing> {
-  const design = await repo.designs.get(designId);
-  if (!design) throw new UserFacingError("Design not found", 404);
+export async function generateListing(repo: Repository, designId: string, templateId?: string, replaceListingId?: string): Promise<Listing> {
+  const found = await repo.designs.get(designId);
+  if (!found) throw new UserFacingError("Design not found", 404);
+  const design = await ensureDescribed(repo, found);
   const settings = await repo.settings.get();
   const template = settings.templates.find((t) => t.id === (templateId || settings.defaultTemplateId)) ?? settings.templates[0];
   let draft;
@@ -21,6 +23,13 @@ export async function generateListing(repo: Repository, designId: string, templa
   const listing = await repo.listings.insert({ ...draft, id: uid("lst"), designId, templateId: template.id, status: "draft", createdAt: now, updatedAt: now });
   if (design.status === "draft") await repo.designs.update(designId, { status: "saved", updatedAt: now });
   await completeStep(repo, designId, "listing_generated", { listingId: listing.id });
+  if (replaceListingId && replaceListingId !== listing.id) {
+    const old = await repo.listings.get(replaceListingId);
+    if (old?.designId === designId) {
+      await repo.listings.remove(old.id);
+      await resetStep(repo, designId, "listing_reviewed");
+    }
+  }
   return listing;
 }
 
