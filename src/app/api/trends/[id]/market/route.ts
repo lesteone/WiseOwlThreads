@@ -4,6 +4,8 @@ import { getRepository } from "@/lib/db";
 import { EtsyApiError, fetchEtsyMarketData } from "@/lib/integrations/etsy-market";
 import { UserFacingError } from "@/lib/services/designs";
 
+export const maxDuration = 120;
+
 type Ctx = { params: Promise<{ id: string }> };
 
 /**

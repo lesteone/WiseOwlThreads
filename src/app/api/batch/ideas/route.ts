@@ -5,7 +5,7 @@ import { describeAIError, getAIProvider } from "@/lib/ai";
 import { checkPromptSafety } from "@/lib/ai/safety";
 import { UserFacingError } from "@/lib/services/designs";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 const Body = z.object({ theme: z.string().trim().min(2).max(200), count: z.number().int().min(2).max(20) });
 
