@@ -25,7 +25,7 @@ type SortKey = keyof typeof SORTS;
 
 const STATE_TONE: Record<string, BadgeTone> = { active: "green", draft: "neutral", inactive: "amber", sold_out: "red", expired: "red" };
 
-export function ShopView({ data, justConnected, error, callbackUrl, preselect = [] }: { data: ShopDashboard; justConnected: boolean; error: string | null; callbackUrl: string; preselect?: number[] }) {
+export function ShopView({ data, justConnected, error, callbackUrl, preselect = [], openEditor = null }: { data: ShopDashboard; justConnected: boolean; error: string | null; callbackUrl: string; preselect?: number[]; openEditor?: "titles" | "codes" | null }) {
   const router = useRouter();
   const toast = useToast();
   const [sort, setSort] = useState<SortKey>(data.sales ? "sold" : "views");
@@ -39,7 +39,8 @@ export function ShopView({ data, justConnected, error, callbackUrl, preselect = 
   const [query, setQuery] = useState("");
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
   const [confirmPhotos, setConfirmPhotos] = useState(false);
-  const [editingTitles, setEditingTitles] = useState(false);
+  // A link like /shop?select=1,2&edit=codes opens the title editor straight away.
+  const [editingTitles, setEditingTitles] = useState(!!openEditor && preselect.length > 0 && !!data.connection.canEdit);
   const [photoBusy, setPhotoBusy] = useState<{ done: number; total: number } | null>(null);
   const [deletePrintify, setDeletePrintify] = useState(false);
   const [organizing, setOrganizing] = useState(false);
@@ -332,7 +333,7 @@ export function ShopView({ data, justConnected, error, callbackUrl, preselect = 
           </table>
         </Card>
       )}
-      {editingTitles && <TitleEditor listings={data.listings.filter((l) => picked.has(l.id) && l.state === "active")} onClose={() => setEditingTitles(false)} onSaved={() => router.refresh()} />}
+      {editingTitles && <TitleEditor carCodes={openEditor === "codes"} listings={data.listings.filter((l) => picked.has(l.id) && l.state === "active")} onClose={() => setEditingTitles(false)} onSaved={() => router.refresh()} />}
       {confirmPhotos && (
         <Modal open onClose={() => !photoBusy && setConfirmPhotos(false)} title={`Update photos on ${photoTargets.length} listing${photoTargets.length === 1 ? "" : "s"}?`} footer={<><Button variant="ghost" disabled={!!photoBusy} onClick={() => setConfirmPhotos(false)}>Cancel</Button><Button onClick={replacePhotos} disabled={!photoTargets.length} loading={!!photoBusy}><ImageUp className="size-4" />{photoBusy ? `Updating ${photoBusy.done}/${photoBusy.total}…` : `Update ${photoTargets.length}`}</Button></>}>
           <div className="space-y-3 p-5 text-sm">

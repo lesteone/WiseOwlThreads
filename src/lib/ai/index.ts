@@ -43,7 +43,7 @@ export interface AIProvider {
   /** Social post copy for live listings, one per listing per platform. */
   generateSocialPosts(sources: SocialSource[], platforms: SocialDraft["platform"][], settings: AppSettings): Promise<SocialDraft[]>;
   /** Better Etsy titles (and optionally tags) for live listings. */
-  suggestTitles(items: TitleSource[], withTags: boolean): Promise<TitleSuggestion[]>;
+  suggestTitles(items: TitleSource[], opts: { withTags: boolean; carCodes: boolean }): Promise<TitleSuggestion[]>;
   /** Looks at an uploaded image and describes it for listings. Null when there's no vision model (simulated mode). */
   describeImage(image: Buffer, hint: { productType: ProductType; note?: string }): Promise<ImageDescription | null>;
   /** Redraws / cuts out an uploaded photo following `prompt` (background removal, cartoon style…). */
@@ -56,17 +56,21 @@ export interface TitleSource {
   tags: string[];
   product: string;
   description: string;
+  /** Main listing photo (used to recognise car generations). */
+  image?: string | null;
 }
 export interface TitleSuggestion {
   id: number;
   title: string;
   tags?: string[];
+  /** Car model code the AI recognised in the photo (e.g. "E30"), when asked to. */
+  code?: string | null;
 }
 
 const TitleSuggestionsSchema = z
-  .object({ listings: z.array(z.object({ id: z.union([z.number(), z.string()]), title: z.string().optional().default(""), tags: z.array(z.string()).optional() }).loose()).optional().default([]) })
+  .object({ listings: z.array(z.object({ id: z.union([z.number(), z.string()]), title: z.string().optional().default(""), tags: z.array(z.string()).optional(), code: z.string().nullish() }).loose()).optional().default([]) })
   .loose()
-  .transform((o) => o.listings.map((l) => ({ id: Number(l.id), title: l.title.trim().slice(0, 140), tags: l.tags?.map((t) => t.trim().toLowerCase().slice(0, 20)).filter(Boolean).slice(0, 13) })).filter((l) => l.id && l.title));
+  .transform((o) => o.listings.map((l) => ({ id: Number(l.id), title: l.title.trim().slice(0, 140), tags: l.tags?.map((t) => t.trim().toLowerCase().slice(0, 20)).filter(Boolean).slice(0, 13), code: l.code?.trim().toUpperCase().slice(0, 8) || null })).filter((l) => l.id && l.title));
 
 export interface ImageDescription {
   name: string;
@@ -364,9 +368,37 @@ function openaiProvider(): AIProvider {
     return parsed.data;
   }
 
+  async function carCodeTitles(items: TitleSource[]): Promise<TitleSuggestion[]> {
+    const system = `You recognise classic and modern car generations in artwork for an Etsy seller who sells original car illustrations.
+For each listing you get its current title and its main photo (in the same order). Look at the car in the photo.
+- If it is clearly a BMW model you can recognise, give its chassis code: e.g. 2002 (use "2002"), E9, E21, E24, E28, E30, E34, E36, E39, E46, E60, E90/E92, F80, G80, Z3 or Z4. For an M version add the code only (e.g. "E30", never "M3").
+- Then return the current title with that code added ONCE in a natural place near the start (e.g. "Retro Sunset Racer" → "Retro E30 Sunset Racer"). Keep every other word, the order and the length (max 140 characters).
+- Never add the word BMW, any logo name, "M3", "M Power" or other trademarks; never remove anything else.
+- If you aren't confident, or the car isn't a BMW, or there's no car, return the title exactly unchanged and "code": null.
+- If the title already contains a chassis code, return it unchanged with that code.
+Reply with JSON: {"listings":[{"id": number, "code": string|null, "title": string}]}`;
+    const out: TitleSuggestion[] = [];
+    for (let i = 0; i < items.length; i += 8) {
+      const chunk = items.slice(i, i + 8);
+      const content: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [{ type: "text", text: JSON.stringify({ listings: chunk.map((x) => ({ id: x.id, title: x.title })) }) }];
+      for (const x of chunk) {
+        content.push({ type: "text", text: `Photo for listing ${x.id}:` });
+        if (x.image) content.push({ type: "image_url", image_url: { url: x.image, detail: "low" } });
+        else content.push({ type: "text", text: "(no photo)" });
+      }
+      const res = await withModelFallback(client, "text", config.openai.textModel, TEXT_FALLBACKS, (model) =>
+        client.chat.completions.create({ model, response_format: { type: "json_object" }, messages: [{ role: "system", content: system }, { role: "user", content }] }),
+      );
+      const parsed = TitleSuggestionsSchema.safeParse(JSON.parse(res.choices[0]?.message?.content ?? "{}"));
+      if (parsed.success) out.push(...parsed.data.map((s) => (s.code ? s : { ...s, title: chunk.find((c) => c.id === s.id)?.title ?? s.title })));
+    }
+    return out;
+  }
+
   return {
     id: "openai",
-    async suggestTitles(items, withTags) {
+    async suggestTitles(items, { withTags, carCodes }) {
+      if (carCodes) return carCodeTitles(items);
       const system = `You improve Etsy listing titles for a print-on-demand shop. For each listing write a better title:
 - At most 140 characters; lead with what the design shows (its words / subject / style), then the product it's on, then 1-3 gift or occasion phrases buyers search for.
 - Name ONLY that listing's own product (given as "product"); never mention any other product type.

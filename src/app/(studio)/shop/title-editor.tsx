@@ -18,6 +18,8 @@ interface Row {
   title: string;
   tags: string;
   result?: { ok: boolean; error?: string; printify?: boolean };
+  /** Car model code the AI recognised in the photo. */
+  code?: string | null;
 }
 
 const parseTags = (s: string) => [...new Set(s.split(/[,\n]/).map((t) => t.trim().toLowerCase()).filter(Boolean))];
@@ -27,11 +29,12 @@ const sameTags = (a: string[], b: string[]) => a.length === b.length && a.every(
  * Edit Etsy titles (and tags) for selected active listings, by hand or with AI
  * suggestions. Nothing changes on Etsy until "Update on Etsy" is confirmed.
  */
-export function TitleEditor({ listings, onClose, onSaved }: { listings: ShopListingRow[]; onClose: () => void; onSaved: () => void }) {
+export function TitleEditor({ listings, onClose, onSaved, carCodes: initialCodes = false }: { listings: ShopListingRow[]; onClose: () => void; onSaved: () => void; carCodes?: boolean }) {
   const toast = useToast();
   const [rows, setRows] = useState<Row[]>(() => listings.map((l) => ({ id: l.id, url: l.url, image: l.image, oldTitle: l.title, oldTags: l.tags, title: l.title, tags: l.tags.join(", ") })));
   const [editTags, setEditTags] = useState(false);
-  const [suggesting, setSuggesting] = useState(false);
+  const [suggesting, setSuggesting] = useState<{ done: number; total: number } | null>(null);
+  const [carCodes, setCarCodes] = useState(initialCodes);
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState<{ done: number; total: number } | null>(null);
 
@@ -43,15 +46,23 @@ export function TitleEditor({ listings, onClose, onSaved }: { listings: ShopList
   const problems = changed.filter((r) => titleProblem(r.title) || (editTags && tagProblem(r)));
 
   async function suggest() {
-    setSuggesting(true);
+    const ids = rows.map((x) => x.id);
+    const size = carCodes ? 8 : 15;
+    setSuggesting({ done: 0, total: ids.length });
+    let got = 0, codes = 0;
     try {
-      const r = await api<{ suggestions: { id: number; title: string; tags?: string[] }[] }>("/api/integrations/etsy/listings", { body: { action: "suggest-titles", listingIds: rows.map((x) => x.id), withTags: editTags } });
-      setRows((rs) => rs.map((x) => { const s = r.suggestions.find((y) => y.id === x.id); return s ? { ...x, title: s.title, ...(editTags && s.tags?.length ? { tags: s.tags.join(", ") } : {}), result: undefined } : x; }));
-      toast(`${r.suggestions.length} suggestion${r.suggestions.length === 1 ? "" : "s"} filled in. Edit anything you like; nothing is saved yet.`);
+      for (let i = 0; i < ids.length; i += size) {
+        const r = await api<{ suggestions: { id: number; title: string; tags?: string[]; code?: string | null }[] }>("/api/integrations/etsy/listings", { body: { action: "suggest-titles", listingIds: ids.slice(i, i + size), withTags: editTags && !carCodes, carCodes } });
+        got += r.suggestions.length;
+        codes += r.suggestions.filter((x) => x.code).length;
+        setRows((rs) => rs.map((x) => { const sg = r.suggestions.find((y) => y.id === x.id); return sg ? { ...x, title: sg.title, code: sg.code ?? null, ...(editTags && !carCodes && sg.tags?.length ? { tags: sg.tags.join(", ") } : {}), result: undefined } : x; }));
+        setSuggesting({ done: Math.min(ids.length, i + size), total: ids.length });
+      }
+      toast(carCodes ? `Recognised a model in ${codes} of ${got} photos and added its code. The rest are unchanged. Check each one; nothing is saved yet.` : `${got} suggestion${got === 1 ? "" : "s"} filled in. Edit anything you like; nothing is saved yet.`);
     } catch (e) {
-      toast((e as Error).message, "error");
+      toast(`${(e as Error).message}${got ? ` (${got} filled in before it stopped)` : ""}`, "error");
     } finally {
-      setSuggesting(false);
+      setSuggesting(null);
     }
   }
 
@@ -96,7 +107,8 @@ export function TitleEditor({ listings, onClose, onSaved }: { listings: ShopList
     >
       <div className="space-y-3 p-5">
         <div className="flex flex-wrap items-center gap-3">
-          <Button variant="secondary" loading={suggesting} disabled={!!saving} onClick={suggest}><Sparkles className="size-4" />Suggest better {editTags ? "titles & tags" : "titles"} with AI</Button>
+          <Button variant="secondary" loading={!!suggesting} disabled={!!saving} onClick={suggest}><Sparkles className="size-4" />{suggesting ? `Looking… ${suggesting.done}/${suggesting.total}` : carCodes ? "Add car model codes with AI" : `Suggest better ${editTags ? "titles & tags" : "titles"} with AI`}</Button>
+          <label className="flex items-center gap-2 text-sm text-zinc-600" title="The AI looks at each listing photo and adds the car's chassis code (E30, E36, E46…) to the current title. Nothing else changes."><input type="checkbox" className="size-4 accent-brand-600" checked={carCodes} disabled={!!suggesting} onChange={(e) => setCarCodes(e.target.checked)} />Only add car model codes (E30, E36…)</label>
           <label className="flex items-center gap-2 text-sm text-zinc-600"><input type="checkbox" className="size-4 accent-brand-600" checked={editTags} onChange={(e) => setEditTags(e.target.checked)} />Edit tags too</label>
           <button className="text-xs text-zinc-500 underline" disabled={!!saving} onClick={() => setRows((rs) => rs.map((r) => ({ ...r, title: r.oldTitle, tags: r.oldTags.join(", "), result: undefined })))}>Undo my edits</button>
           <span className="ml-auto text-xs text-zinc-500">{changed.length} changed{problems.length ? ` · ${problems.length} need fixing` : ""}</span>
@@ -111,6 +123,7 @@ export function TitleEditor({ listings, onClose, onSaved }: { listings: ShopList
                 {r.image ? /* eslint-disable-next-line @next/next/no-img-element */ <img src={r.image} alt="" className="size-14 shrink-0 rounded-lg object-cover" /> : <div className="size-14 shrink-0 rounded-lg bg-zinc-100" />}
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    {r.code !== undefined && (r.code ? <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-700" title="Model the AI recognised in the photo: check it's right">{r.code} · AI guess</span> : <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-zinc-500">No model recognised</span>)}
                     <span className="truncate">Now: {r.oldTitle}</span>
                     <a href={r.url} target="_blank" rel="noreferrer" className="shrink-0 hover:text-zinc-700" aria-label="Open on Etsy"><ExternalLink className="size-3" /></a>
                   </div>
@@ -134,6 +147,7 @@ export function TitleEditor({ listings, onClose, onSaved }: { listings: ShopList
             );
           })}
         </div>
+        {carCodes && <p className="rounded-lg bg-amber-50 p-2 text-[11px] text-amber-800">Model codes are the AI&apos;s guess from the photo: check each one before updating. Codes only, never the BMW name or logo, which BMW enforces on Etsy. Even model codes carry some risk of a trademark complaint.</p>}
         <p className="text-[11px] text-zinc-500">Only the title{editTags ? " and tags" : ""} change. Photos, description, price, sections and reviews stay as they are. The linked Printify product gets the same text, so a later republish from Printify doesn&apos;t bring the old title back.</p>
       </div>
       {confirming && (

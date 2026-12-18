@@ -455,12 +455,12 @@ export interface TitleChange {
  * AI suggestions for better titles (and optionally tags) for active listings.
  * Read-only: nothing is changed on Etsy or Printify.
  */
-export async function suggestListingTitles(repo: Repository, listingIds: number[], withTags: boolean) {
+export async function suggestListingTitles(repo: Repository, listingIds: number[], withTags: boolean, carCodes = false) {
   const conn = await getEtsyConnection(repo);
   if (!conn) throw new EtsyApiError("Connect your Etsy shop first.", 401);
   const wanted = new Set(listingIds);
   const listings = (await getShopListings(conn.shopId, conn.accessToken, ["active"])).filter((l) => wanted.has(l.listing_id));
-  const links = await printifyLinks();
+  const links = carCodes ? null : await printifyLinks();
   const { getAIProvider, describeAIError } = await import("../ai");
   const { stripOtherProducts } = await import("../names");
   const items = listings.map((l) => ({
@@ -469,15 +469,17 @@ export async function suggestListingTitles(repo: Repository, listingIds: number[
     tags: l.tags ?? [],
     product: links?.get(String(l.listing_id))?.blank ?? sectionFor(l.title),
     description: (l.description ?? "").replace(/\s+/g, " "),
+    image: [...(l.images ?? [])].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))[0]?.url_570xN ?? null,
   }));
   let out;
   try {
-    out = await getAIProvider().suggestTitles(items, withTags);
+    out = await getAIProvider().suggestTitles(items, { withTags: withTags && !carCodes, carCodes });
   } catch (e) {
     throw new EtsyApiError(describeAIError(e), 502);
   }
   // Same guard as for new listings: never another product's name in the title.
   const { PRODUCT_TYPES } = await import("../types");
+  if (carCodes) return out;
   return out.map((s) => {
     const src = items.find((i) => i.id === s.id);
     const own = PRODUCT_TYPES.find((p) => src && new RegExp(p.label.split(" /")[0], "i").test(`${src.product} ${src.title}`))?.id;
