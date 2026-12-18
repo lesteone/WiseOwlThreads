@@ -42,3 +42,14 @@ export function stripOtherProducts(title: string, own: ProductType): string {
     .replace(/^[\s,|–—-]+|[\s,|–—-]+$/g, "")
     .trim() || title;
 }
+
+/** Etsy's title rules that are easy to trip over; returns a reason, or null when fine. */
+export function titleProblem(title: string): string | null {
+  const t = title.trim();
+  if (!t) return "Title is empty.";
+  if (t.length > 140) return `Title is ${t.length} characters; Etsy allows 140.`;
+  if (/[$^`]/.test(t)) return "Etsy titles can't contain $, ^ or `.";
+  for (const c of ["&", "%", ":"]) if (t.split(c).length - 1 > 1) return `Etsy allows "${c}" only once in a title.`;
+  return null;
+}
+

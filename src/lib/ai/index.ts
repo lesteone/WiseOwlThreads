@@ -42,11 +42,31 @@ export interface AIProvider {
   generateThemeIdeas(theme: string, count: number): Promise<ThemeIdea[]>;
   /** Social post copy for live listings, one per listing per platform. */
   generateSocialPosts(sources: SocialSource[], platforms: SocialDraft["platform"][], settings: AppSettings): Promise<SocialDraft[]>;
+  /** Better Etsy titles (and optionally tags) for live listings. */
+  suggestTitles(items: TitleSource[], withTags: boolean): Promise<TitleSuggestion[]>;
   /** Looks at an uploaded image and describes it for listings. Null when there's no vision model (simulated mode). */
   describeImage(image: Buffer, hint: { productType: ProductType; note?: string }): Promise<ImageDescription | null>;
   /** Redraws / cuts out an uploaded photo following `prompt` (background removal, cartoon style…). */
   editImage(image: Buffer, opts: EditImageOptions): Promise<GeneratedImage>;
 }
+
+export interface TitleSource {
+  id: number;
+  title: string;
+  tags: string[];
+  product: string;
+  description: string;
+}
+export interface TitleSuggestion {
+  id: number;
+  title: string;
+  tags?: string[];
+}
+
+const TitleSuggestionsSchema = z
+  .object({ listings: z.array(z.object({ id: z.union([z.number(), z.string()]), title: z.string().optional().default(""), tags: z.array(z.string()).optional() }).loose()).optional().default([]) })
+  .loose()
+  .transform((o) => o.listings.map((l) => ({ id: Number(l.id), title: l.title.trim().slice(0, 140), tags: l.tags?.map((t) => t.trim().toLowerCase().slice(0, 20)).filter(Boolean).slice(0, 13) })).filter((l) => l.id && l.title));
 
 export interface ImageDescription {
   name: string;
@@ -101,6 +121,10 @@ export const ThemeIdeasSchema = z
 // ── Mock ─────────────────────────────────────────────────────
 const mockProvider: AIProvider = {
   id: "mock",
+  async suggestTitles(items) {
+    // Simulated: only tidies obvious problems (file-name words, other products' names, stray separators).
+    return items.map((i) => ({ id: i.id, title: i.title.replace(/\b(IMG|DSC|PXL)[ _-]?\d+\b|\b(upload(ed)?|final|copy)\b/gi, "").replace(/\s{2,}/g, " ").trim() }));
+  },
   async describeImage() {
     return null;
   },
@@ -342,6 +366,22 @@ function openaiProvider(): AIProvider {
 
   return {
     id: "openai",
+    async suggestTitles(items, withTags) {
+      const system = `You improve Etsy listing titles for a print-on-demand shop. For each listing write a better title:
+- At most 140 characters; lead with what the design shows (its words / subject / style), then the product it's on, then 1-3 gift or occasion phrases buyers search for.
+- Name ONLY that listing's own product (given as "product"); never mention any other product type.
+- Never use file-name-like words (IMG, DSC, scan, upload, final, copy, v2) or the word "design" twice.
+- Title Case, no ALL-CAPS words, no emoji, at most one each of & % : characters, no brand names, characters, celebrities or trademarks.
+- Keep strong search phrases from the current title and tags when they are accurate.${withTags ? `
+- Also give 13 tags: each at most 20 characters, lowercase, no duplicates, phrases shoppers type, only about this listing's product.` : ""}
+Reply with JSON: {"listings":[{"id": number, "title": string${withTags ? ', "tags": string[]' : ""}}]}`;
+      const out: TitleSuggestion[] = [];
+      for (let i = 0; i < items.length; i += 15) {
+        const chunk = items.slice(i, i + 15).map((x) => ({ ...x, description: x.description.slice(0, 400) }));
+        out.push(...(await json(TitleSuggestionsSchema, system, JSON.stringify({ listings: chunk }))));
+      }
+      return out;
+    },
     async describeImage(image, hint) {
       const sharp = (await import("sharp")).default;
       const small = await sharp(image).resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true }).flatten({ background: "#ffffff" }).jpeg({ quality: 85 }).toBuffer();

@@ -3,7 +3,8 @@ import { config, isEtsyMarketEnabled, isPrintifyEnabled } from "../config";
 import { decrypt, encrypt } from "../crypto";
 import type { Repository } from "../db";
 import { EtsyApiError } from "../integrations/etsy-market";
-import { deleteProduct, getBlueprint, getProduct, listProducts, listShops } from "../integrations/printify";
+import { titleProblem } from "../names";
+import { deleteProduct, getBlueprint, getProduct, listProducts, listShops, updateProduct } from "../integrations/printify";
 import {
   attachImages,
   createSection,
@@ -17,6 +18,7 @@ import {
   getListingImages,
   uploadListingImage,
   deleteListingImage,
+  updateListingText,
   refreshTokens,
   type EtsyMoney,
   type EtsyReceipt,
@@ -439,6 +441,85 @@ export async function replaceListingPhotos(repo: Repository, listingIds: number[
       results.push({ id, ok: false, error: e instanceof Error ? e.message : "Failed" });
       if (e instanceof EtsyApiError && (e.status === 401 || e.status === 403 || e.status === 429)) break;
     }
+  }
+  return results;
+}
+
+export interface TitleChange {
+  listingId: number;
+  title?: string;
+  tags?: string[];
+}
+
+/**
+ * AI suggestions for better titles (and optionally tags) for active listings.
+ * Read-only: nothing is changed on Etsy or Printify.
+ */
+export async function suggestListingTitles(repo: Repository, listingIds: number[], withTags: boolean) {
+  const conn = await getEtsyConnection(repo);
+  if (!conn) throw new EtsyApiError("Connect your Etsy shop first.", 401);
+  const wanted = new Set(listingIds);
+  const listings = (await getShopListings(conn.shopId, conn.accessToken, ["active"])).filter((l) => wanted.has(l.listing_id));
+  const links = await printifyLinks();
+  const { getAIProvider, describeAIError } = await import("../ai");
+  const { stripOtherProducts } = await import("../names");
+  const items = listings.map((l) => ({
+    id: l.listing_id,
+    title: l.title,
+    tags: l.tags ?? [],
+    product: links?.get(String(l.listing_id))?.blank ?? sectionFor(l.title),
+    description: (l.description ?? "").replace(/\s+/g, " "),
+  }));
+  let out;
+  try {
+    out = await getAIProvider().suggestTitles(items, withTags);
+  } catch (e) {
+    throw new EtsyApiError(describeAIError(e), 502);
+  }
+  // Same guard as for new listings: never another product's name in the title.
+  const { PRODUCT_TYPES } = await import("../types");
+  return out.map((s) => {
+    const src = items.find((i) => i.id === s.id);
+    const own = PRODUCT_TYPES.find((p) => src && new RegExp(p.label.split(" /")[0], "i").test(`${src.product} ${src.title}`))?.id;
+    return { ...s, title: own ? stripOtherProducts(s.title, own) : s.title };
+  });
+}
+
+/**
+ * Saves new titles/tags to Etsy for active listings, then mirrors them on the
+ * linked Printify product (so a later Printify publish doesn't bring the old
+ * title back) and on MerchFlow's own listing copy. Only called from an
+ * explicit, confirmed user action.
+ */
+export async function updateListingTitles(repo: Repository, changes: TitleChange[]) {
+  const conn = await getEtsyConnection(repo);
+  if (!conn) throw new EtsyApiError("Connect your Etsy shop first.", 401);
+  if (!canEditListings(conn)) throw new EtsyApiError("Reconnect Etsy to allow MerchFlow to change listings.", 403);
+  const active = new Set((await getShopListings(conn.shopId, conn.accessToken, ["active"])).map((l) => l.listing_id));
+  const links = await printifyLinks();
+  const workflows = await repo.workflows.list();
+  const results: { id: number; ok: boolean; printify?: boolean; error?: string }[] = [];
+  for (const c of changes) {
+    const title = c.title?.trim().replace(/\s+/g, " ");
+    const tags = c.tags ? [...new Set(c.tags.map((t) => t.trim().toLowerCase()).filter(Boolean))].slice(0, 13) : undefined;
+    if (!active.has(c.listingId)) { results.push({ id: c.listingId, ok: false, error: "Not an active listing in your shop." }); continue; }
+    const problem = title !== undefined ? titleProblem(title) : null;
+    if (problem) { results.push({ id: c.listingId, ok: false, error: problem }); continue; }
+    if (tags?.some((t) => t.length > 20)) { results.push({ id: c.listingId, ok: false, error: "Tags can be at most 20 characters." }); continue; }
+    try {
+      await updateListingText(conn.shopId, c.listingId, conn.accessToken, { title, tags });
+    } catch (e) {
+      results.push({ id: c.listingId, ok: false, error: e instanceof Error ? e.message : "Failed" });
+      if (e instanceof EtsyApiError && (e.status === 401 || e.status === 403 || e.status === 429)) break;
+      continue;
+    }
+    // Mirror on Printify and in MerchFlow (best effort: Etsy already has the new text).
+    let printify: boolean | undefined;
+    const link = links?.get(String(c.listingId));
+    if (link) printify = await updateProduct(link.shopId, link.productId, { ...(title ? { title } : {}), ...(tags ? { tags } : {}) }).then(() => true, () => false);
+    const wf = link && workflows.find((w) => w.steps.find((s) => s.key === "etsy_draft")?.ref?.productId === link.productId);
+    if (wf?.listingId) await repo.listings.update(wf.listingId, { ...(title ? { etsyTitle: title } : {}), ...(tags ? { etsyTags: tags } : {}), updatedAt: new Date().toISOString() }).catch(() => null);
+    results.push({ id: c.listingId, ok: true, printify });
   }
   return results;
 }

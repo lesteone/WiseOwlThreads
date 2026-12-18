@@ -50,6 +50,7 @@ export interface EtsyShopListing {
   views: number;
   num_favorers: number;
   tags: string[];
+  description?: string;
   updated_timestamp: number;
   original_creation_timestamp?: number;
   images?: EtsyImage[];
@@ -230,6 +231,18 @@ export const deactivateListing = (shopId: number, listingId: number, accessToken
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ state: "inactive" }),
   });
+
+/** Changes an existing listing's title and/or tags (listings_w). Everything else stays as it is. */
+export function updateListingText(shopId: number, listingId: number, accessToken: string, change: { title?: string; tags?: string[] }) {
+  const body = new URLSearchParams();
+  if (change.title !== undefined) body.set("title", change.title);
+  if (change.tags !== undefined) body.set("tags", change.tags.join(","));
+  return get<EtsyShopListing>(`/application/shops/${shopId}/listings/${listingId}`, accessToken, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+  });
+}
 
 export interface EtsySection {
   shop_section_id: number;

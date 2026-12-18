@@ -1,5 +1,5 @@
 "use client";
-import { AlertTriangle, CheckCircle2, EyeOff, ImageUp, FolderTree, Search, ExternalLink, Eye, Heart, Link2Off, RefreshCw, ShoppingBag, Star, Store } from "lucide-react";
+import { AlertTriangle, CheckCircle2, EyeOff, Type, ImageUp, FolderTree, Search, ExternalLink, Eye, Heart, Link2Off, RefreshCw, ShoppingBag, Star, Store } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Badge, type BadgeTone } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/client-api";
 import type { ShopDashboard, ShopListingRow } from "@/lib/services/etsy-shop";
 import { formatDate, timeAgo } from "@/lib/utils";
+import { TitleEditor } from "./title-editor";
 
 const SORTS = {
   views: { label: "Most views", fn: (a: ShopListingRow, b: ShopListingRow) => b.views - a.views },
@@ -38,6 +39,7 @@ export function ShopView({ data, justConnected, error, callbackUrl, preselect = 
   const [query, setQuery] = useState("");
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
   const [confirmPhotos, setConfirmPhotos] = useState(false);
+  const [editingTitles, setEditingTitles] = useState(false);
   const [photoBusy, setPhotoBusy] = useState<{ done: number; total: number } | null>(null);
   const [deletePrintify, setDeletePrintify] = useState(false);
   const [organizing, setOrganizing] = useState(false);
@@ -263,6 +265,7 @@ export function ShopView({ data, justConnected, error, callbackUrl, preselect = 
           )}
           {selectable && picked.size > 0 && (connection.canEdit ? (
             <>
+              <Button variant="secondary" onClick={() => setEditingTitles(true)} title="Change titles (and tags) on Etsy, by hand or with AI suggestions"><Type className="size-4" />Edit titles ({data.listings.filter((l) => picked.has(l.id) && l.state === "active").length})</Button>
               <Button variant="secondary" disabled={!photoTargets.length} onClick={() => setConfirmPhotos(true)} loading={!!photoBusy} title="Replace the Etsy photos with the product's current Printify mockups"><ImageUp className="size-4" />Update photos ({photoTargets.length})</Button>
               <Button variant="secondary" onClick={() => { setDeletePrintify(false); setConfirmDeactivate(true); }} loading={deactivating}><EyeOff className="size-4" />Deactivate selected ({picked.size})</Button>
             </>
@@ -329,6 +332,7 @@ export function ShopView({ data, justConnected, error, callbackUrl, preselect = 
           </table>
         </Card>
       )}
+      {editingTitles && <TitleEditor listings={data.listings.filter((l) => picked.has(l.id) && l.state === "active")} onClose={() => setEditingTitles(false)} onSaved={() => router.refresh()} />}
       {confirmPhotos && (
         <Modal open onClose={() => !photoBusy && setConfirmPhotos(false)} title={`Update photos on ${photoTargets.length} listing${photoTargets.length === 1 ? "" : "s"}?`} footer={<><Button variant="ghost" disabled={!!photoBusy} onClick={() => setConfirmPhotos(false)}>Cancel</Button><Button onClick={replacePhotos} disabled={!photoTargets.length} loading={!!photoBusy}><ImageUp className="size-4" />{photoBusy ? `Updating ${photoBusy.done}/${photoBusy.total}…` : `Update ${photoTargets.length}`}</Button></>}>
           <div className="space-y-3 p-5 text-sm">
